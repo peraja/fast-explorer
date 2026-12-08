@@ -23,9 +23,10 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    get_drives, get_known_folders, move_many_to_recycle_bin, open_in_windows_explorer,
-    open_with_shell, preview_with_peek, start_os_files_drag, transfer_items_with_shell,
-    SidebarPlace,
+    compress_to_zip, extract_archive, find_notepad_pp, get_drives, get_known_folders,
+    is_archive_path, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
+    open_in_windows_explorer, open_with_dialog, open_with_shell, preview_with_peek,
+    show_properties_dialog, start_os_files_drag, transfer_items_with_shell, SidebarPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -120,6 +121,13 @@ struct FastExplorerApp {
     type_ahead_at: Instant,
     scroll_to_selected: bool,
 
+    // Clipboard & background refresh
+    clipboard_paths: Vec<PathBuf>,
+    clipboard_cut: bool,
+    has_notepad_pp: bool,
+    bg_refresh_tx: Sender<()>,
+    bg_refresh_rx: Receiver<()>,
+
     // Channels
     dir_tx: Sender<LoadDirReq>,
     dir_rx: Receiver<LoadDirResp>,
@@ -153,6 +161,8 @@ impl FastExplorerApp {
             search_worker_tx,
             cc.egui_ctx.clone(),
         );
+        let (bg_refresh_tx, bg_refresh_rx) = unbounded();
+        let has_notepad_pp = find_notepad_pp().is_some();
 
         let pinned_places = get_known_folders();
         let drives = get_drives();
@@ -212,6 +222,12 @@ impl FastExplorerApp {
             type_ahead_buf: String::new(),
             type_ahead_at: Instant::now(),
             scroll_to_selected: false,
+
+            clipboard_paths: Vec::new(),
+            clipboard_cut: false,
+            has_notepad_pp,
+            bg_refresh_tx,
+            bg_refresh_rx,
 
             dir_tx,
             dir_rx,
@@ -439,6 +455,14 @@ impl FastExplorerApp {
                 self.filtered_indices = (0..self.search_results.len()).collect();
                 self.rebuild_display_rows();
             }
+        }
+
+        let mut need_refresh = false;
+        while self.bg_refresh_rx.try_recv().is_ok() {
+            need_refresh = true;
+        }
+        if need_refresh {
+            self.refresh();
         }
 
         // If user is searching while background indexing is still running, refresh results as index grows
@@ -696,42 +720,7 @@ impl FastExplorerApp {
     }
 
     fn get_or_load_text_preview(&mut self, path: &Path) -> Option<String> {
-        let ext = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_lowercase())
-            .unwrap_or_default();
-        let is_text = matches!(
-            ext.as_str(),
-            "txt"
-                | "md"
-                | "json"
-                | "toml"
-                | "yaml"
-                | "yml"
-                | "ini"
-                | "cfg"
-                | "log"
-                | "csv"
-                | "xml"
-                | "html"
-                | "htm"
-                | "css"
-                | "js"
-                | "ts"
-                | "jsx"
-                | "tsx"
-                | "php"
-                | "py"
-                | "rs"
-                | "sql"
-                | "sh"
-                | "bat"
-                | "ps1"
-                | "gitignore"
-                | "env"
-        );
-        if !is_text {
+        if !is_text_editable(path) {
             return None;
         }
         if let Some(cached) = self.text_preview_cache.get(path) {
@@ -788,6 +777,30 @@ impl FastExplorerApp {
                     }
                 }
             }
+        }
+    }
+
+    fn current_target_paths(&self) -> Vec<PathBuf> {
+        if !self.selected_paths.is_empty() {
+            self.selected_paths.iter().cloned().collect()
+        } else if let Some(sel) = &self.selected_path {
+            vec![sel.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn paste_clipboard(&mut self) {
+        if self.clipboard_paths.is_empty() {
+            return;
+        }
+        let is_copy = !self.clipboard_cut;
+        if transfer_items_with_shell(&self.clipboard_paths, &self.current_path, is_copy) {
+            if self.clipboard_cut {
+                self.clipboard_paths.clear();
+                self.clipboard_cut = false;
+            }
+            self.refresh();
         }
     }
 
@@ -858,6 +871,32 @@ impl FastExplorerApp {
         }
         if input.modifiers == (Modifiers::CTRL | Modifiers::SHIFT) && input.key_pressed(Key::N) {
             self.create_new_folder();
+        }
+        if input.modifiers == (Modifiers::CTRL | Modifiers::SHIFT) && input.key_pressed(Key::C) {
+            if let Some(sel) = &self.selected_path {
+                ctx.copy_text(sel.display().to_string());
+            }
+        } else if input.modifiers.ctrl && input.key_pressed(Key::C) && !ctx.wants_keyboard_input() {
+            let paths = self.current_target_paths();
+            if !paths.is_empty() {
+                self.clipboard_paths = paths;
+                self.clipboard_cut = false;
+            }
+        }
+        if input.modifiers.ctrl && input.key_pressed(Key::X) && !ctx.wants_keyboard_input() {
+            let paths = self.current_target_paths();
+            if !paths.is_empty() {
+                self.clipboard_paths = paths;
+                self.clipboard_cut = true;
+            }
+        }
+        if input.modifiers.ctrl && input.key_pressed(Key::V) && !ctx.wants_keyboard_input() {
+            self.paste_clipboard();
+        }
+        if input.modifiers.alt && input.key_pressed(Key::Enter) && self.renaming_path.is_none() {
+            if let Some(sel) = &self.selected_path {
+                show_properties_dialog(sel);
+            }
         }
         if input.key_pressed(Key::F2) && self.renaming_path.is_none() {
             if let Some(sel) = self.selected_path.clone() {
@@ -1505,7 +1544,12 @@ impl FastExplorerApp {
                     }
 
                     resp.context_menu(|ui| {
-                        if let Some(act) = show_item_context_menu(ui, &entry) {
+                        if let Some(act) = show_item_context_menu(
+                            ui,
+                            &entry,
+                            self.has_notepad_pp,
+                            !self.clipboard_paths.is_empty(),
+                        ) {
                             context_action = Some(act);
                         }
                     });
@@ -1674,7 +1718,12 @@ impl FastExplorerApp {
                                 }
                             }
                             resp.context_menu(|ui| {
-                                if let Some(act) = show_item_context_menu(ui, &entry) {
+                                if let Some(act) = show_item_context_menu(
+                                    ui,
+                                    &entry,
+                                    self.has_notepad_pp,
+                                    !self.clipboard_paths.is_empty(),
+                                ) {
                                     context_action = Some(act);
                                 }
                             });
@@ -1852,7 +1901,12 @@ impl FastExplorerApp {
                                 }
                             }
                             resp.context_menu(|ui| {
-                                if let Some(act) = show_item_context_menu(ui, &entry) {
+                                if let Some(act) = show_item_context_menu(
+                                    ui,
+                                    &entry,
+                                    self.has_notepad_pp,
+                                    !self.clipboard_paths.is_empty(),
+                                ) {
                                     context_action = Some(act);
                                 }
                             });
@@ -1885,11 +1939,76 @@ impl FastExplorerApp {
                 self.selected_path = Some(p);
                 self.show_quick_look = true;
             }
+            ContextAction::OpenWith(p) => {
+                open_with_dialog(&p);
+            }
+            ContextAction::EditNotepadPP(p) => {
+                open_in_notepad_pp(&p);
+            }
+            ContextAction::OpenTerminal(p) => {
+                open_in_terminal(&p);
+            }
+            ContextAction::Extract(p, into_subfolder) => {
+                let tx = self.bg_refresh_tx.clone();
+                let ctx_c = ctx.clone();
+                std::thread::spawn(move || {
+                    if extract_archive(&p, into_subfolder) {
+                        let _ = tx.send(());
+                        ctx_c.request_repaint();
+                    }
+                });
+            }
+            ContextAction::CompressZip(p) => {
+                let targets = if self.selected_paths.contains(&p) && self.selected_paths.len() > 1 {
+                    self.selected_paths.iter().cloned().collect()
+                } else {
+                    vec![p.clone()]
+                };
+                if let Some(parent) = p.parent() {
+                    let stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Archive");
+                    let mut dest_zip = parent.join(format!("{stem}.zip"));
+                    let mut idx = 2;
+                    while dest_zip.exists() {
+                        dest_zip = parent.join(format!("{stem} ({idx}).zip"));
+                        idx += 1;
+                    }
+                    let tx = self.bg_refresh_tx.clone();
+                    let ctx_c = ctx.clone();
+                    std::thread::spawn(move || {
+                        if compress_to_zip(&targets, &dest_zip) {
+                            let _ = tx.send(());
+                            ctx_c.request_repaint();
+                        }
+                    });
+                }
+            }
             ContextAction::OpenFolder(p) => {
                 if let Some(parent) = p.parent() {
                     self.load_dir(parent.to_path_buf(), true);
-                    self.selected_path = Some(p);
+                    self.select_single(p);
                 }
+            }
+            ContextAction::Cut(p) => {
+                self.clipboard_paths = if self.selected_paths.contains(&p) && !self.selected_paths.is_empty() {
+                    self.selected_paths.iter().cloned().collect()
+                } else {
+                    vec![p]
+                };
+                self.clipboard_cut = true;
+            }
+            ContextAction::Copy(p) => {
+                self.clipboard_paths = if self.selected_paths.contains(&p) && !self.selected_paths.is_empty() {
+                    self.selected_paths.iter().cloned().collect()
+                } else {
+                    vec![p]
+                };
+                self.clipboard_cut = false;
+            }
+            ContextAction::Paste => {
+                self.paste_clipboard();
             }
             ContextAction::OpenInExplorer(p) => {
                 open_in_windows_explorer(&p);
@@ -1908,6 +2027,9 @@ impl FastExplorerApp {
                 } else if move_many_to_recycle_bin(&[p]) {
                     self.refresh();
                 }
+            }
+            ContextAction::Properties(p) => {
+                show_properties_dialog(&p);
             }
         }
     }
@@ -2391,6 +2513,55 @@ fn draw_cell_text(
         .galley(egui::pos2(x, y), galley, color);
 }
 
+fn is_text_editable(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "ini"
+            | "cfg"
+            | "conf"
+            | "log"
+            | "csv"
+            | "xml"
+            | "html"
+            | "htm"
+            | "css"
+            | "scss"
+            | "js"
+            | "ts"
+            | "jsx"
+            | "tsx"
+            | "php"
+            | "py"
+            | "rs"
+            | "c"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "java"
+            | "kt"
+            | "kts"
+            | "go"
+            | "sql"
+            | "sh"
+            | "bat"
+            | "cmd"
+            | "ps1"
+            | "gitignore"
+            | "env"
+    )
+}
+
 fn ensure_row_visible(ui: &mut egui::Ui, id_salt: &str, row_idx: usize, row_height: f32) {
     let scroll_id = ui.make_persistent_id(id_salt);
     let view_h = ui.available_height();
@@ -2465,41 +2636,112 @@ enum ContextAction {
     Open(PathBuf, bool),
     OpenFolder(PathBuf),
     Preview(PathBuf),
-    OpenInExplorer(PathBuf),
+    OpenWith(PathBuf),
+    EditNotepadPP(PathBuf),
+    OpenTerminal(PathBuf),
+    Extract(PathBuf, bool),
+    CompressZip(PathBuf),
+    Cut(PathBuf),
+    Copy(PathBuf),
+    Paste,
     CopyPath(PathBuf),
     Rename(PathBuf, String),
     Delete(PathBuf),
+    Properties(PathBuf),
+    OpenInExplorer(PathBuf),
 }
 
-fn show_item_context_menu(ui: &mut egui::Ui, entry: &FileEntry) -> Option<ContextAction> {
+fn show_item_context_menu(
+    ui: &mut egui::Ui,
+    entry: &FileEntry,
+    has_notepad_pp: bool,
+    can_paste: bool,
+) -> Option<ContextAction> {
     let mut act = None;
     if ui.button("Open").clicked() {
         act = Some(ContextAction::Open(entry.path.clone(), entry.is_dir));
         ui.close_menu();
     }
-    if ui.button("Preview with Peek (Space)").clicked() {
+    if ui.button("Preview (Space)").clicked() {
         act = Some(ContextAction::Preview(entry.path.clone()));
+        ui.close_menu();
+    }
+    if !entry.is_dir && ui.button("Open with...").clicked() {
+        act = Some(ContextAction::OpenWith(entry.path.clone()));
+        ui.close_menu();
+    }
+
+    ui.separator();
+    if !entry.is_dir
+        && has_notepad_pp
+        && is_text_editable(&entry.path)
+        && ui.button("Edit with Notepad++").clicked()
+    {
+        act = Some(ContextAction::EditNotepadPP(entry.path.clone()));
+        ui.close_menu();
+    }
+    if entry.is_dir && ui.button("Open in Terminal").clicked() {
+        act = Some(ContextAction::OpenTerminal(entry.path.clone()));
+        ui.close_menu();
+    }
+    if !entry.is_dir && is_archive_path(&entry.path) {
+        if ui.button("Extract Here").clicked() {
+            act = Some(ContextAction::Extract(entry.path.clone(), false));
+            ui.close_menu();
+        }
+        let stem = entry
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Extracted");
+        if ui.button(format!("Extract to \"{stem}\\\"")).clicked() {
+            act = Some(ContextAction::Extract(entry.path.clone(), true));
+            ui.close_menu();
+        }
+    } else if ui.button("Compress to ZIP").clicked() {
+        act = Some(ContextAction::CompressZip(entry.path.clone()));
         ui.close_menu();
     }
     if ui.button("Open containing folder").clicked() {
         act = Some(ContextAction::OpenFolder(entry.path.clone()));
         ui.close_menu();
     }
-    if ui.button("Open in Windows Explorer").clicked() {
-        act = Some(ContextAction::OpenInExplorer(entry.path.clone()));
+
+    ui.separator();
+    if ui.button("Cut (Ctrl+X)").clicked() {
+        act = Some(ContextAction::Cut(entry.path.clone()));
         ui.close_menu();
     }
-    ui.separator();
+    if ui.button("Copy (Ctrl+C)").clicked() {
+        act = Some(ContextAction::Copy(entry.path.clone()));
+        ui.close_menu();
+    }
+    if can_paste && ui.button("Paste (Ctrl+V)").clicked() {
+        act = Some(ContextAction::Paste);
+        ui.close_menu();
+    }
     if ui.button("Copy as path").clicked() {
         act = Some(ContextAction::CopyPath(entry.path.clone()));
         ui.close_menu();
     }
+
+    ui.separator();
     if ui.button("Rename (F2)").clicked() {
         act = Some(ContextAction::Rename(entry.path.clone(), entry.name.clone()));
         ui.close_menu();
     }
-    if ui.button("Delete (Recycle Bin)").clicked() {
+    if ui.button("Delete (Del)").clicked() {
         act = Some(ContextAction::Delete(entry.path.clone()));
+        ui.close_menu();
+    }
+
+    ui.separator();
+    if ui.button("Properties (Alt+Enter)").clicked() {
+        act = Some(ContextAction::Properties(entry.path.clone()));
+        ui.close_menu();
+    }
+    if ui.button("Open in Windows Explorer").clicked() {
+        act = Some(ContextAction::OpenInExplorer(entry.path.clone()));
         ui.close_menu();
     }
     act

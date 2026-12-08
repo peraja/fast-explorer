@@ -19,10 +19,10 @@ use windows::Win32::UI::Shell::{
     FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, ILCreateFromPathW, ILFree,
     IShellItemArray, IShellItemImageFactory, SHCreateItemFromParsingName,
     SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHGetFileInfoW,
-    SHGetKnownFolderPath, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FO_COPY, FO_DELETE,
-    FO_MOVE, KF_FLAG_DEFAULT, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON,
-    SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    SIIGBF_THUMBNAILONLY,
+    SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
+    FO_COPY, FO_DELETE, FO_MOVE, KF_FLAG_DEFAULT, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
+    SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME,
+    SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
 
@@ -451,6 +451,207 @@ pub fn start_os_files_drag(paths: &[PathBuf]) -> bool {
         }
         res
     }
+}
+
+pub fn open_with_dialog(path: &Path) {
+    let _ = std::process::Command::new("rundll32.exe")
+        .arg("shell32.dll,OpenAs_RunDLL")
+        .arg(path)
+        .spawn();
+}
+
+pub fn show_properties_dialog(path: &Path) {
+    let wide_verb = to_wide_str("properties");
+    let wide_path = to_wide(path.as_os_str());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_INVOKEIDLIST,
+        hwnd: HWND::default(),
+        lpVerb: PCWSTR(wide_verb.as_ptr()),
+        lpFile: PCWSTR(wide_path.as_ptr()),
+        lpParameters: PCWSTR::null(),
+        lpDirectory: PCWSTR::null(),
+        nShow: SW_SHOWNORMAL.0,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = ShellExecuteExW(&mut info);
+    }
+}
+
+pub fn find_notepad_pp() -> Option<PathBuf> {
+    [
+        r"C:\Program Files\Notepad++\notepad++.exe",
+        r"C:\Program Files (x86)\Notepad++\notepad++.exe",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file())
+}
+
+pub fn open_in_notepad_pp(path: &Path) {
+    if let Some(exe) = find_notepad_pp() {
+        let _ = std::process::Command::new(exe).arg(path).spawn();
+    }
+}
+
+pub fn open_in_terminal(dir: &Path) {
+    if std::process::Command::new("wt.exe")
+        .arg("-d")
+        .arg(dir)
+        .spawn()
+        .is_ok()
+    {
+        return;
+    }
+    let _ = std::process::Command::new("cmd.exe")
+        .args(["/K", "cd", "/d"])
+        .arg(dir)
+        .spawn();
+}
+
+pub fn is_archive_path(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "zip" | "rar" | "7z" | "tar" | "gz" | "tgz" | "xz" | "bz2"
+    )
+}
+
+pub fn extract_archive(archive: &Path, into_subfolder: bool) -> bool {
+    let Some(parent) = archive.parent() else {
+        return false;
+    };
+    let dest = if into_subfolder {
+        let stem = archive
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Extracted");
+        let d = parent.join(stem);
+        let _ = std::fs::create_dir_all(&d);
+        d
+    } else {
+        parent.to_path_buf()
+    };
+
+    let ext = archive
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_lowercase())
+        .unwrap_or_default();
+
+    // Prefer 7-Zip / WinRAR if installed (handles .rar, .7z, .zip with GUI progress),
+    // otherwise use built-in Windows tar.exe (handles .zip, .tar, .gz, .xz).
+    let seven_z = [
+        r"C:\Program Files\7-Zip\7zG.exe",
+        r"C:\Program Files (x86)\7-Zip\7zG.exe",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file());
+
+    let winrar = [
+        r"C:\Program Files\WinRAR\WinRAR.exe",
+        r"C:\Program Files (x86)\WinRAR\WinRAR.exe",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .find(|p| p.is_file());
+
+    if ext == "rar" {
+        if let Some(exe) = winrar.or(seven_z) {
+            let is_winrar = exe
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.eq_ignore_ascii_case("WinRAR.exe"))
+                .unwrap_or(false);
+            if is_winrar {
+                return std::process::Command::new(exe)
+                    .arg("x")
+                    .arg("-ibck")
+                    .arg(archive)
+                    .arg(format!("{}\\", dest.display()))
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+            } else {
+                return std::process::Command::new(exe)
+                    .arg("x")
+                    .arg(archive)
+                    .arg(format!("-o{}", dest.display()))
+                    .arg("-y")
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+            }
+        }
+        return false;
+    }
+
+    if ext == "7z" {
+        if let Some(exe) = seven_z {
+            return std::process::Command::new(exe)
+                .arg("x")
+                .arg(archive)
+                .arg(format!("-o{}", dest.display()))
+                .arg("-y")
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        } else if let Some(exe) = winrar {
+            return std::process::Command::new(exe)
+                .arg("x")
+                .arg("-ibck")
+                .arg(archive)
+                .arg(format!("{}\\", dest.display()))
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+        }
+        return false;
+    }
+
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    std::process::Command::new("tar.exe")
+        .arg("-xf")
+        .arg(archive)
+        .arg("-C")
+        .arg(&dest)
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+pub fn compress_to_zip(paths: &[PathBuf], dest_zip: &Path) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let Some(parent) = paths[0].parent() else {
+        return false;
+    };
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let mut cmd = std::process::Command::new("tar.exe");
+    cmd.arg("-a")
+        .arg("-cf")
+        .arg(dest_zip)
+        .arg("-C")
+        .arg(parent);
+    for p in paths {
+        if let Some(name) = p.file_name() {
+            cmd.arg(name);
+        }
+    }
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 pub fn preview_with_peek(path: &Path) -> bool {
