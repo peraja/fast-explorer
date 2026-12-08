@@ -13,14 +13,16 @@ use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
 use windows::Win32::System::Ole::{
     OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
 };
+use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, IShellItem, IShellItemArray,
-    IShellItemImageFactory, SHCreateItemFromParsingName, SHCreateShellItemArrayFromShellItem,
-    SHDoDragDrop, SHFileOperationW, SHGetFileInfoW, SHGetKnownFolderPath, ShellExecuteW,
-    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FO_COPY, FO_DELETE, FO_MOVE, KF_FLAG_DEFAULT, SHFILEINFOW,
-    SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME,
-    SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, ILCreateFromPathW, ILFree,
+    IShellItemArray, IShellItemImageFactory, SHCreateItemFromParsingName,
+    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHGetFileInfoW,
+    SHGetKnownFolderPath, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FO_COPY, FO_DELETE,
+    FO_MOVE, KF_FLAG_DEFAULT, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON,
+    SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
 
@@ -345,10 +347,15 @@ pub fn open_in_windows_explorer(path: &Path) {
     }
 }
 
-pub fn move_to_recycle_bin(path: &Path) -> bool {
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    // Double null-terminated
-    wide.push(0);
+pub fn move_many_to_recycle_bin(paths: &[PathBuf]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for p in paths {
+        wide.extend(p.as_os_str().encode_wide());
+        wide.push(0);
+    }
     wide.push(0);
 
     let mut op = SHFILEOPSTRUCTW {
@@ -366,20 +373,29 @@ pub fn move_to_recycle_bin(path: &Path) -> bool {
     res == 0 && !op.fAnyOperationsAborted.as_bool()
 }
 
-pub fn transfer_item_with_shell(src: &Path, dst_dir: &Path, is_copy: bool) -> bool {
-    let Some(file_name) = src.file_name() else {
-        return false;
-    };
-    let dst = dst_dir.join(file_name);
-    if src == dst {
+pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool) -> bool {
+    if srcs.is_empty() {
         return false;
     }
-
-    let mut wide_from: Vec<u16> = src.as_os_str().encode_wide().collect();
+    let mut wide_from: Vec<u16> = Vec::new();
+    let mut count = 0usize;
+    for src in srcs {
+        let Some(file_name) = src.file_name() else {
+            continue;
+        };
+        if src == &dst_dir.join(file_name) {
+            continue;
+        }
+        wide_from.extend(src.as_os_str().encode_wide());
+        wide_from.push(0);
+        count += 1;
+    }
+    if count == 0 {
+        return false;
+    }
     wide_from.push(0);
-    wide_from.push(0);
 
-    let mut wide_to: Vec<u16> = dst.as_os_str().encode_wide().collect();
+    let mut wide_to: Vec<u16> = dst_dir.as_os_str().encode_wide().collect();
     wide_to.push(0);
     wide_to.push(0);
 
@@ -398,34 +414,42 @@ pub fn transfer_item_with_shell(src: &Path, dst_dir: &Path, is_copy: bool) -> bo
     res == 0 && !op.fAnyOperationsAborted.as_bool()
 }
 
-/// Initiate a native Windows Shell drag-and-drop so files can be dropped onto
-/// external apps (Chrome, LocalSend, Discord, Desktop, Windows Explorer, etc.).
-pub fn start_os_file_drag(path: &Path) -> bool {
-    let wide = to_wide(path.as_os_str());
+/// Initiate a native Windows Shell drag-and-drop for one or more files so they can be
+/// dropped onto external apps (Chrome, LocalSend, Discord, Desktop, Windows Explorer, etc.).
+pub fn start_os_files_drag(paths: &[PathBuf]) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
     unsafe {
         let _ = OleInitialize(None);
-        let Ok(item): windows::core::Result<IShellItem> =
-            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)
-        else {
+        let mut owned_pidls: Vec<*mut ITEMIDLIST> = Vec::with_capacity(paths.len());
+        let mut const_pidls: Vec<*const ITEMIDLIST> = Vec::with_capacity(paths.len());
+        for p in paths {
+            let wide = to_wide(p.as_os_str());
+            let pidl = ILCreateFromPathW(PCWSTR(wide.as_ptr()));
+            if !pidl.is_null() {
+                owned_pidls.push(pidl);
+                const_pidls.push(pidl as *const ITEMIDLIST);
+            }
+        }
+        if const_pidls.is_empty() {
             return false;
-        };
-        let Ok(item_array): windows::core::Result<IShellItemArray> =
-            SHCreateShellItemArrayFromShellItem(&item)
-        else {
-            return false;
-        };
-        let Ok(data_obj): windows::core::Result<IDataObject> =
-            item_array.BindToHandler(None, &BHID_DataObject)
-        else {
-            return false;
-        };
-        SHDoDragDrop(
-            HWND::default(),
-            &data_obj,
-            None,
-            DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
-        )
-        .is_ok()
+        }
+        let res = SHCreateShellItemArrayFromIDLists(&const_pidls)
+            .and_then(|arr: IShellItemArray| arr.BindToHandler(None, &BHID_DataObject))
+            .and_then(|data_obj: IDataObject| {
+                SHDoDragDrop(
+                    HWND::default(),
+                    &data_obj,
+                    None,
+                    DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+                )
+            })
+            .is_ok();
+        for pidl in owned_pidls {
+            ILFree(Some(pidl as *const ITEMIDLIST));
+        }
+        res
     }
 }
 

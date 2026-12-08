@@ -23,8 +23,9 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    get_drives, get_known_folders, move_to_recycle_bin, open_in_windows_explorer, open_with_shell,
-    preview_with_peek, start_os_file_drag, transfer_item_with_shell, SidebarPlace,
+    get_drives, get_known_folders, move_many_to_recycle_bin, open_in_windows_explorer,
+    open_with_shell, preview_with_peek, start_os_files_drag, transfer_items_with_shell,
+    SidebarPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -79,6 +80,8 @@ struct FastExplorerApp {
     search_seq: u64,
     last_indexed_count_for_search: usize,
     selected_path: Option<PathBuf>,
+    selected_paths: HashSet<PathBuf>,
+    selection_anchor: Option<PathBuf>,
     loading: bool,
     error_msg: Option<String>,
     dir_seq: u64,
@@ -104,8 +107,13 @@ struct FastExplorerApp {
     focus_rename: bool,
 
     // Drag & drop state
-    dragging_path: Option<PathBuf>,
+    dragging_paths: Vec<PathBuf>,
     drop_target_dir: Option<PathBuf>,
+
+    // Marquee rubber-band selection state
+    marquee_start: Option<egui::Pos2>,
+    marquee_base: HashSet<PathBuf>,
+    marquee_any_item_hovered: bool,
 
     // Type-ahead prefix jump state
     type_ahead_buf: String,
@@ -170,6 +178,8 @@ impl FastExplorerApp {
             search_seq: 0,
             last_indexed_count_for_search: 0,
             selected_path: None,
+            selected_paths: HashSet::new(),
+            selection_anchor: None,
             loading: false,
             error_msg: None,
             dir_seq: 0,
@@ -192,8 +202,12 @@ impl FastExplorerApp {
             rename_buf: String::new(),
             focus_rename: false,
 
-            dragging_path: None,
+            dragging_paths: Vec::new(),
             drop_target_dir: None,
+
+            marquee_start: None,
+            marquee_base: HashSet::new(),
+            marquee_any_item_hovered: false,
 
             type_ahead_buf: String::new(),
             type_ahead_at: Instant::now(),
@@ -258,6 +272,8 @@ impl FastExplorerApp {
         self.address_input = path.display().to_string();
         self.search_query.clear();
         self.selected_path = None;
+        self.selected_paths.clear();
+        self.selection_anchor = None;
         self.renaming_path = None;
         self.error_msg = None;
         self.loading = true;
@@ -473,7 +489,92 @@ impl FastExplorerApp {
         self.textures.get(key)
     }
 
-    fn step_selection(&mut self, delta: isize) {
+    fn select_single(&mut self, path: PathBuf) {
+        self.selected_paths.clear();
+        self.selected_paths.insert(path.clone());
+        self.selected_path = Some(path.clone());
+        self.selection_anchor = Some(path);
+    }
+
+    fn select_all(&mut self) {
+        let paths: Vec<PathBuf> = {
+            let entries = self.active_entries();
+            self.filtered_indices
+                .iter()
+                .filter_map(|&idx| entries.get(idx).map(|e| e.path.clone()))
+                .collect()
+        };
+        self.selected_paths.clear();
+        for p in &paths {
+            self.selected_paths.insert(p.clone());
+        }
+        if let Some(first) = paths.first() {
+            if self.selected_path.is_none() {
+                self.selected_path = Some(first.clone());
+            }
+            if self.selection_anchor.is_none() {
+                self.selection_anchor = Some(first.clone());
+            }
+        }
+    }
+
+    fn select_item_with_modifiers(&mut self, path: &Path, ctrl: bool, shift: bool) {
+        if shift {
+            let anchor = self
+                .selection_anchor
+                .clone()
+                .or_else(|| self.selected_path.clone())
+                .unwrap_or_else(|| path.to_path_buf());
+            let range_paths: Option<Vec<PathBuf>> = {
+                let entries = self.active_entries();
+                let a_pos = self
+                    .filtered_indices
+                    .iter()
+                    .position(|&idx| entries.get(idx).map(|e| e.path == anchor).unwrap_or(false));
+                let b_pos = self
+                    .filtered_indices
+                    .iter()
+                    .position(|&idx| entries.get(idx).map(|e| e.path == path).unwrap_or(false));
+                if let (Some(a), Some(b)) = (a_pos, b_pos) {
+                    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                    Some(
+                        (lo..=hi)
+                            .filter_map(|pos| entries.get(self.filtered_indices[pos]).map(|e| e.path.clone()))
+                            .collect(),
+                    )
+                } else {
+                    None
+                }
+            };
+            if let Some(paths) = range_paths {
+                if !ctrl {
+                    self.selected_paths.clear();
+                }
+                for p in paths {
+                    self.selected_paths.insert(p);
+                }
+                self.selected_path = Some(path.to_path_buf());
+                self.selection_anchor = Some(anchor);
+                return;
+            }
+        }
+        if ctrl {
+            if self.selected_paths.contains(path) {
+                self.selected_paths.remove(path);
+                if self.selected_path.as_deref() == Some(path) {
+                    self.selected_path = self.selected_paths.iter().next().cloned();
+                }
+            } else {
+                self.selected_paths.insert(path.to_path_buf());
+                self.selected_path = Some(path.to_path_buf());
+            }
+            self.selection_anchor = Some(path.to_path_buf());
+        } else {
+            self.select_single(path.to_path_buf());
+        }
+    }
+
+    fn step_selection(&mut self, delta: isize, extend_range: bool) {
         if self.filtered_indices.is_empty() {
             return;
         }
@@ -493,8 +594,41 @@ impl FastExplorerApp {
             None => 0,
         };
         let entry_idx = self.filtered_indices[next_pos];
-        if let Some(entry) = self.active_entries().get(entry_idx) {
-            self.selected_path = Some(entry.path.clone());
+        let Some(next_path) = self.active_entries().get(entry_idx).map(|e| e.path.clone()) else {
+            return;
+        };
+
+        if extend_range {
+            let anchor = self
+                .selection_anchor
+                .clone()
+                .or_else(|| self.selected_path.clone())
+                .unwrap_or_else(|| next_path.clone());
+            let range_paths: Vec<PathBuf> = {
+                let entries = self.active_entries();
+                let a_pos = self
+                    .filtered_indices
+                    .iter()
+                    .position(|&idx| entries.get(idx).map(|e| e.path == anchor).unwrap_or(false))
+                    .unwrap_or(next_pos);
+                let (lo, hi) = if a_pos <= next_pos {
+                    (a_pos, next_pos)
+                } else {
+                    (next_pos, a_pos)
+                };
+                (lo..=hi)
+                    .filter_map(|pos| entries.get(self.filtered_indices[pos]).map(|e| e.path.clone()))
+                    .collect()
+            };
+            self.selected_paths.clear();
+            for p in range_paths {
+                self.selected_paths.insert(p);
+            }
+            self.selected_path = Some(next_path);
+            self.selection_anchor = Some(anchor);
+            self.scroll_to_selected = true;
+        } else {
+            self.select_single(next_path);
             self.scroll_to_selected = true;
         }
     }
@@ -521,8 +655,8 @@ impl FastExplorerApp {
         });
 
         if let Some(&idx) = found {
-            if let Some(entry) = entries.get(idx) {
-                self.selected_path = Some(entry.path.clone());
+            if let Some(p) = entries.get(idx).map(|e| e.path.clone()) {
+                self.select_single(p);
                 self.scroll_to_selected = true;
             }
             return;
@@ -550,7 +684,8 @@ impl FastExplorerApp {
                     let idx = self.filtered_indices[pos];
                     if let Some(entry) = entries.get(idx) {
                         if entry.name_lower.starts_with(prefix) {
-                            self.selected_path = Some(entry.path.clone());
+                            let p = entry.path.clone();
+                            self.select_single(p);
                             self.scroll_to_selected = true;
                             return;
                         }
@@ -648,7 +783,7 @@ impl FastExplorerApp {
                 if let Some(parent) = old_path.parent() {
                     let new_path = parent.join(new_name);
                     if new_path != old_path && std::fs::rename(&old_path, &new_path).is_ok() {
-                        self.selected_path = Some(new_path);
+                        self.select_single(new_path);
                         self.refresh();
                     }
                 }
@@ -657,35 +792,44 @@ impl FastExplorerApp {
     }
 
     fn delete_selected_and_advance(&mut self) {
-        let Some(sel) = self.selected_path.clone() else {
+        let targets: Vec<PathBuf> = if !self.selected_paths.is_empty() && !self.show_quick_look {
+            self.selected_paths.iter().cloned().collect()
+        } else if let Some(sel) = self.selected_path.clone() {
+            vec![sel]
+        } else {
             return;
         };
 
-        let cur_pos = {
+        let cur_pos = self.selected_path.as_ref().and_then(|sel| {
             let entries = self.active_entries();
             self.filtered_indices
                 .iter()
-                .position(|&idx| entries.get(idx).map(|e| e.path == sel).unwrap_or(false))
-        };
+                .position(|&idx| entries.get(idx).map(|e| &e.path == sel).unwrap_or(false))
+        });
 
-        if !move_to_recycle_bin(&sel) {
+        if !move_many_to_recycle_bin(&targets) {
             return;
         }
 
-        self.all_entries.retain(|e| e.path != sel);
-        self.search_results.retain(|e| e.path != sel);
+        let deleted_set: HashSet<PathBuf> = targets.into_iter().collect();
+        self.all_entries.retain(|e| !deleted_set.contains(&e.path));
+        self.search_results.retain(|e| !deleted_set.contains(&e.path));
+        self.selected_paths.clear();
         self.filtered_indices = (0..self.active_entries().len()).collect();
         self.rebuild_display_rows();
 
         let entries = self.active_entries();
         if entries.is_empty() {
             self.selected_path = None;
+            self.selection_anchor = None;
             self.show_quick_look = false;
         } else if let Some(pos) = cur_pos {
             let next_idx = pos.min(entries.len() - 1);
-            self.selected_path = Some(entries[next_idx].path.clone());
+            let next_p = entries[next_idx].path.clone();
+            self.select_single(next_p);
         } else {
-            self.selected_path = Some(entries[0].path.clone());
+            let next_p = entries[0].path.clone();
+            self.select_single(next_p);
         }
     }
 
@@ -745,21 +889,24 @@ impl FastExplorerApp {
             if input.key_pressed(Key::Escape) || input.key_pressed(Key::Space) {
                 self.show_quick_look = false;
             } else if input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowUp) {
-                self.step_selection(-1);
+                self.step_selection(-1, false);
             } else if input.key_pressed(Key::ArrowRight) || input.key_pressed(Key::ArrowDown) {
-                self.step_selection(1);
+                self.step_selection(1, false);
             }
         } else if self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
-            if input.key_pressed(Key::Space) && self.selected_path.is_some() {
+            let shift = input.modifiers.shift;
+            if input.modifiers.ctrl && input.key_pressed(Key::A) {
+                self.select_all();
+            } else if input.key_pressed(Key::Space) && self.selected_path.is_some() {
                 self.show_quick_look = true;
             } else if input.key_pressed(Key::ArrowDown) {
-                self.step_selection(1);
+                self.step_selection(1, shift);
             } else if input.key_pressed(Key::ArrowUp) {
-                self.step_selection(-1);
+                self.step_selection(-1, shift);
             } else if input.key_pressed(Key::ArrowRight) && self.view_mode != ViewMode::Details {
-                self.step_selection(1);
+                self.step_selection(1, shift);
             } else if input.key_pressed(Key::ArrowLeft) && self.view_mode != ViewMode::Details {
-                self.step_selection(-1);
+                self.step_selection(-1, shift);
             } else if input.key_pressed(Key::Enter) {
                 if let Some(sel) = self.selected_path.clone() {
                     if sel.is_dir() {
@@ -935,9 +1082,9 @@ impl FastExplorerApp {
                             &place.label,
                             tex_id,
                             selected,
-                            self.dragging_path.is_some(),
+                            !self.dragging_paths.is_empty(),
                         );
-                        if hovered && self.dragging_path.as_ref() != Some(&place.path) {
+                        if hovered && !self.dragging_paths.contains(&place.path) {
                             self.drop_target_dir = Some(place.path.clone());
                         }
                         if clicked {
@@ -962,9 +1109,9 @@ impl FastExplorerApp {
                             &drive.label,
                             tex_id,
                             selected,
-                            self.dragging_path.is_some(),
+                            !self.dragging_paths.is_empty(),
                         );
-                        if hovered && self.dragging_path.as_ref() != Some(&drive.path) {
+                        if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
                         }
                         if clicked {
@@ -983,6 +1130,9 @@ impl FastExplorerApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(Color32::from_rgb(30, 30, 32)).inner_margin(6.0))
             .show(ctx, |ui| {
+                if ui.available_width() < 10.0 || ui.available_height() < 10.0 {
+                    return;
+                }
                 if let Some(err) = &self.error_msg {
                     ui.colored_label(Color32::LIGHT_RED, format!("Error: {err}"));
                     return;
@@ -1089,6 +1239,12 @@ impl FastExplorerApp {
         let col_mod_w = self.col_modified_w;
         let col_type_w = self.col_type_w;
         let col_size_w = self.col_size_w;
+        let view_rect = ui.available_rect_before_wrap();
+        self.marquee_any_item_hovered = false;
+        let marquee_rect = self.active_marquee_rect(ui.ctx());
+        if marquee_rect.is_some() {
+            self.selected_paths = self.marquee_base.clone();
+        }
 
         if self.scroll_to_selected {
             if let Some(sel) = &self.selected_path {
@@ -1155,7 +1311,7 @@ impl FastExplorerApp {
                     let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
                         continue;
                     };
-                    let is_selected = self.selected_path.as_ref() == Some(&entry.path);
+                    let is_selected = self.selected_paths.contains(&entry.path);
                     let is_renaming = self.renaming_path.as_ref() == Some(&entry.path);
 
                     let tex_id = self.get_or_request_icon(&entry, IconKind::Small).map(|t| t.id());
@@ -1164,16 +1320,57 @@ impl FastExplorerApp {
                         Vec2::new(row_avail_w, row_height),
                         Sense::click_and_drag(),
                     );
-                    let is_drop_target = self.dragging_path.is_some()
+                    let name_text_w = (row_name_w - 30.0).max(40.0);
+                    let approx_text_w = if entry.name.len() > 80 {
+                        name_text_w
+                    } else {
+                        ui.fonts(|f| {
+                            f.layout_no_wrap(
+                                entry.name.clone(),
+                                egui::FontId::proportional(12.5),
+                                Color32::WHITE,
+                            )
+                            .size()
+                            .x
+                        })
+                        .min(name_text_w)
+                    };
+                    let name_hit_right = rect.left() + 30.0 + approx_text_w + 12.0;
+
+                    if let Some(m_rect) = marquee_rect {
+                        if rect.intersects(m_rect) {
+                            self.selected_paths.insert(entry.path.clone());
+                            self.selected_path = Some(entry.path.clone());
+                        }
+                    }
+                    let drag_in_name_col = resp
+                        .interact_pointer_pos()
+                        .map(|p| p.x <= name_hit_right)
+                        .unwrap_or(true);
+                    if resp.hovered() && (drag_in_name_col || is_selected) {
+                        self.marquee_any_item_hovered = true;
+                    }
+                    let is_drop_target = !self.dragging_paths.is_empty()
                         && entry.is_dir
                         && resp.hovered()
-                        && self.dragging_path.as_ref() != Some(&entry.path);
+                        && !self.dragging_paths.contains(&entry.path);
                     if is_drop_target {
                         self.drop_target_dir = Some(entry.path.clone());
                     }
-                    if resp.drag_started() {
-                        self.selected_path = Some(entry.path.clone());
-                        self.dragging_path = Some(entry.path.clone());
+                    if resp.drag_started() && self.marquee_start.is_none() {
+                        if drag_in_name_col || is_selected {
+                            if !self.selected_paths.contains(&entry.path) {
+                                self.select_single(entry.path.clone());
+                            }
+                            self.dragging_paths = self.selected_paths.iter().cloned().collect();
+                        } else if let Some(pos) = resp.interact_pointer_pos() {
+                            self.marquee_base = if ui.input(|i| i.modifiers.ctrl) {
+                                self.selected_paths.clone()
+                            } else {
+                                HashSet::new()
+                            };
+                            self.marquee_start = Some(pos);
+                        }
                     }
 
                     // macOS Finder alternating zebra rows + blue selection
@@ -1296,7 +1493,8 @@ impl FastExplorerApp {
                     );
 
                     if resp.clicked() {
-                        self.selected_path = Some(entry.path.clone());
+                        let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+                        self.select_item_with_modifiers(&entry.path, ctrl, shift);
                     }
                     if resp.double_clicked() {
                         if entry.is_dir {
@@ -1328,6 +1526,7 @@ impl FastExplorerApp {
         if let Some(act) = context_action {
             self.apply_context_action(act, ui.ctx());
         }
+        self.update_marquee_selection(ui, view_rect, "details_scroll");
     }
 
     fn render_grid_view(&mut self, ui: &mut egui::Ui, use_thumbnails: bool) {
@@ -1344,6 +1543,13 @@ impl FastExplorerApp {
         let mut open_dir: Option<PathBuf> = None;
         let mut open_file: Option<PathBuf> = None;
         let mut context_action: Option<ContextAction> = None;
+
+        let view_rect = ui.available_rect_before_wrap();
+        self.marquee_any_item_hovered = false;
+        let marquee_rect = self.active_marquee_rect(ui.ctx());
+        if marquee_rect.is_some() {
+            self.selected_paths = self.marquee_base.clone();
+        }
 
         if self.scroll_to_selected {
             if let Some(sel) = &self.selected_path {
@@ -1374,23 +1580,34 @@ impl FastExplorerApp {
                             let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
                                 break;
                             };
-                            let is_selected = self.selected_path.as_ref() == Some(&entry.path);
+                            let is_selected = self.selected_paths.contains(&entry.path);
                             let tex_id = self.get_or_request_icon(&entry, icon_kind).map(|t| t.id());
 
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(tile_w - 6.0, tile_h - 6.0),
                                 Sense::click_and_drag(),
                             );
-                            let is_drop_target = self.dragging_path.is_some()
+                            if resp.hovered() {
+                                self.marquee_any_item_hovered = true;
+                            }
+                            if let Some(m_rect) = marquee_rect {
+                                if rect.intersects(m_rect) {
+                                    self.selected_paths.insert(entry.path.clone());
+                                    self.selected_path = Some(entry.path.clone());
+                                }
+                            }
+                            let is_drop_target = !self.dragging_paths.is_empty()
                                 && entry.is_dir
                                 && resp.hovered()
-                                && self.dragging_path.as_ref() != Some(&entry.path);
+                                && !self.dragging_paths.contains(&entry.path);
                             if is_drop_target {
                                 self.drop_target_dir = Some(entry.path.clone());
                             }
-                            if resp.drag_started() {
-                                self.selected_path = Some(entry.path.clone());
-                                self.dragging_path = Some(entry.path.clone());
+                            if resp.drag_started() && self.marquee_start.is_none() {
+                                if !self.selected_paths.contains(&entry.path) {
+                                    self.select_single(entry.path.clone());
+                                }
+                                self.dragging_paths = self.selected_paths.iter().cloned().collect();
                             }
 
                             if is_drop_target {
@@ -1445,7 +1662,9 @@ impl FastExplorerApp {
                             ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(text_pos, galley, text_color);
 
                             if resp.clicked() {
-                                self.selected_path = Some(entry.path.clone());
+                                let (ctrl, shift) =
+                                    ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+                                self.select_item_with_modifiers(&entry.path, ctrl, shift);
                             }
                             if resp.double_clicked() {
                                 if entry.is_dir {
@@ -1472,6 +1691,7 @@ impl FastExplorerApp {
         if let Some(act) = context_action {
             self.apply_context_action(act, ui.ctx());
         }
+        self.update_marquee_selection(ui, view_rect, "grid_scroll");
     }
 
     fn render_tiles_view(&mut self, ui: &mut egui::Ui) {
@@ -1485,6 +1705,13 @@ impl FastExplorerApp {
         let mut open_dir: Option<PathBuf> = None;
         let mut open_file: Option<PathBuf> = None;
         let mut context_action: Option<ContextAction> = None;
+
+        let view_rect = ui.available_rect_before_wrap();
+        self.marquee_any_item_hovered = false;
+        let marquee_rect = self.active_marquee_rect(ui.ctx());
+        if marquee_rect.is_some() {
+            self.selected_paths = self.marquee_base.clone();
+        }
 
         if self.scroll_to_selected {
             if let Some(sel) = &self.selected_path {
@@ -1515,7 +1742,7 @@ impl FastExplorerApp {
                             let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
                                 break;
                             };
-                            let is_selected = self.selected_path.as_ref() == Some(&entry.path);
+                            let is_selected = self.selected_paths.contains(&entry.path);
                             let tex_id = self
                                 .get_or_request_icon(&entry, IconKind::LargeIcon)
                                 .map(|t| t.id());
@@ -1524,16 +1751,27 @@ impl FastExplorerApp {
                                 Vec2::new(tile_w - 8.0, tile_h - 6.0),
                                 Sense::click_and_drag(),
                             );
-                            let is_drop_target = self.dragging_path.is_some()
+                            if resp.hovered() {
+                                self.marquee_any_item_hovered = true;
+                            }
+                            if let Some(m_rect) = marquee_rect {
+                                if rect.intersects(m_rect) {
+                                    self.selected_paths.insert(entry.path.clone());
+                                    self.selected_path = Some(entry.path.clone());
+                                }
+                            }
+                            let is_drop_target = !self.dragging_paths.is_empty()
                                 && entry.is_dir
                                 && resp.hovered()
-                                && self.dragging_path.as_ref() != Some(&entry.path);
+                                && !self.dragging_paths.contains(&entry.path);
                             if is_drop_target {
                                 self.drop_target_dir = Some(entry.path.clone());
                             }
-                            if resp.drag_started() {
-                                self.selected_path = Some(entry.path.clone());
-                                self.dragging_path = Some(entry.path.clone());
+                            if resp.drag_started() && self.marquee_start.is_none() {
+                                if !self.selected_paths.contains(&entry.path) {
+                                    self.select_single(entry.path.clone());
+                                }
+                                self.dragging_paths = self.selected_paths.iter().cloned().collect();
                             }
 
                             if is_drop_target {
@@ -1602,7 +1840,9 @@ impl FastExplorerApp {
                             });
 
                             if resp.clicked() {
-                                self.selected_path = Some(entry.path.clone());
+                                let (ctrl, shift) =
+                                    ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
+                                self.select_item_with_modifiers(&entry.path, ctrl, shift);
                             }
                             if resp.double_clicked() {
                                 if entry.is_dir {
@@ -1629,6 +1869,7 @@ impl FastExplorerApp {
         if let Some(act) = context_action {
             self.apply_context_action(act, ui.ctx());
         }
+        self.update_marquee_selection(ui, view_rect, "tiles_scroll");
     }
 
     fn apply_context_action(&mut self, act: ContextAction, ctx: &egui::Context) {
@@ -1664,7 +1905,7 @@ impl FastExplorerApp {
             ContextAction::Delete(p) => {
                 if self.selected_path.as_ref() == Some(&p) {
                     self.delete_selected_and_advance();
-                } else if move_to_recycle_bin(&p) {
+                } else if move_many_to_recycle_bin(&[p]) {
                     self.refresh();
                 }
             }
@@ -1906,7 +2147,7 @@ impl FastExplorerApp {
         } else if do_delete {
             self.delete_selected_and_advance();
         } else if step != 0 {
-            self.step_selection(step);
+            self.step_selection(step, false);
         }
     }
 
@@ -1944,7 +2185,25 @@ impl FastExplorerApp {
                         ui.spinner();
                         ui.label(RichText::new("Loading...").size(12.0));
                     }
-                    if let Some(sel) = &self.selected_path {
+                    if self.selected_paths.len() > 1 {
+                        let total_bytes: u64 = self
+                            .active_entries()
+                            .iter()
+                            .filter(|e| !e.is_dir && self.selected_paths.contains(&e.path))
+                            .map(|e| e.size)
+                            .sum();
+                        ui.separator();
+                        let sel_msg = if total_bytes > 0 {
+                            format!("{} selected ({})", self.selected_paths.len(), format_size(total_bytes))
+                        } else {
+                            format!("{} selected", self.selected_paths.len())
+                        };
+                        ui.label(
+                            RichText::new(sel_msg)
+                                .size(12.0)
+                                .color(Color32::from_rgb(200, 200, 200)),
+                        );
+                    } else if let Some(sel) = &self.selected_path {
                         if let Some(entry) = self.active_entries().iter().find(|e| &e.path == sel) {
                             ui.separator();
                             let info = if self.is_searching() {
@@ -2271,15 +2530,8 @@ impl FastExplorerApp {
                 .clone()
                 .unwrap_or_else(|| self.current_path.clone());
             let is_move = ctx.input(|i| i.modifiers.shift);
-            let mut any_ok = false;
-            for f in dropped {
-                if let Some(src) = f.path {
-                    if transfer_item_with_shell(&src, &dst_dir, !is_move) {
-                        any_ok = true;
-                    }
-                }
-            }
-            if any_ok {
+            let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|f| f.path).collect();
+            if transfer_items_with_shell(&paths, &dst_dir, !is_move) {
                 self.refresh();
             }
         }
@@ -2318,42 +2570,47 @@ impl FastExplorerApp {
         }
 
         // 2. Internal drag & drop (move or Ctrl+copy onto folder / sidebar item)
-        //    OR hand off to native Windows OLE DoDragDrop when cursor leaves the window!
-        if let Some(src) = self.dragging_path.clone() {
+        //    OR hand off to native Windows OLE SHDoDragDrop when cursor leaves the window!
+        if !self.dragging_paths.is_empty() {
+            let srcs = self.dragging_paths.clone();
             let is_copy = ctx.input(|i| i.modifiers.ctrl);
             if ctx.input(|i| i.pointer.any_released()) {
                 if let Some(dst) = self.drop_target_dir.clone() {
-                    if transfer_item_with_shell(&src, &dst, is_copy) {
+                    if transfer_items_with_shell(&srcs, &dst, is_copy) {
                         self.refresh();
                     }
                 }
-                self.dragging_path = None;
+                self.dragging_paths.clear();
             } else if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
                 if !ctx.screen_rect().contains(pos) {
-                    self.dragging_path = None;
-                    if start_os_file_drag(&src) {
+                    self.dragging_paths.clear();
+                    if start_os_files_drag(&srcs) {
                         self.refresh();
                     }
                     return;
                 }
-                let name = src
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let summary = if srcs.len() == 1 {
+                    srcs[0]
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                } else {
+                    format!("{} items", srcs.len())
+                };
                 let label = if let Some(dst) = &self.drop_target_dir {
                     let dst_name = dst
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| dst.display().to_string());
                     if is_copy {
-                        format!("Copy {name} -> {dst_name}")
+                        format!("Copy {summary} -> {dst_name}")
                     } else {
-                        format!("Move {name} -> {dst_name}")
+                        format!("Move {summary} -> {dst_name}")
                     }
                 } else if is_copy {
-                    format!("Copy: {name}")
+                    format!("Copy: {summary}")
                 } else {
-                    format!("Move: {name}")
+                    format!("Move: {summary}")
                 };
                 egui::Area::new(egui::Id::new("drag_ghost"))
                     .fixed_pos(pos + Vec2::new(14.0, 14.0))
@@ -2372,9 +2629,80 @@ impl FastExplorerApp {
             }
         }
     }
+
+    fn active_marquee_rect(&self, ctx: &egui::Context) -> Option<egui::Rect> {
+        let start = self.marquee_start?;
+        let cur = ctx.input(|i| i.pointer.hover_pos())?;
+        Some(egui::Rect::from_two_pos(start, cur))
+    }
+
+    fn update_marquee_selection(&mut self, ui: &egui::Ui, view_rect: egui::Rect, scroll_id_salt: &str) {
+        let ctx = ui.ctx();
+        if ctx.input(|i| i.pointer.any_released()) {
+            self.marquee_start = None;
+            return;
+        }
+
+        if self.marquee_start.is_none()
+            && self.dragging_paths.is_empty()
+            && !self.marquee_any_item_hovered
+            && ctx.input(|i| i.pointer.primary_pressed())
+        {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if view_rect.contains(pos) {
+                    self.marquee_base = if ctx.input(|i| i.modifiers.ctrl) {
+                        self.selected_paths.clone()
+                    } else {
+                        HashSet::new()
+                    };
+                    if !ctx.input(|i| i.modifiers.ctrl) {
+                        self.selected_paths.clear();
+                        self.selected_path = None;
+                    }
+                    self.marquee_start = Some(pos);
+                }
+            }
+        }
+
+        if let Some(m_rect) = self.active_marquee_rect(ctx) {
+            let draw_rect = m_rect.intersect(view_rect);
+            ui.painter().rect(
+                draw_rect,
+                Rounding::same(2.0),
+                Color32::from_rgba_unmultiplied(10, 132, 255, 45),
+                Stroke::new(1.0_f32, Color32::from_rgb(10, 132, 255)),
+            );
+
+            // Auto-scroll when dragging marquee near top/bottom edge of scroll area
+            if let Some(cur) = ctx.input(|i| i.pointer.hover_pos()) {
+                let scroll_id = ui.make_persistent_id(scroll_id_salt);
+                if let Some(mut state) = egui::scroll_area::State::load(ctx, scroll_id) {
+                    let mut delta_y = 0.0_f32;
+                    if cur.y < view_rect.top() + 28.0 {
+                        delta_y = -10.0;
+                    } else if cur.y > view_rect.bottom() - 28.0 {
+                        delta_y = 10.0;
+                    }
+                    if delta_y != 0.0 && view_rect.top() <= view_rect.bottom() {
+                        state.offset.y = (state.offset.y + delta_y).max(0.0);
+                        state.store(ctx, scroll_id);
+                        if let Some(s) = &mut self.marquee_start {
+                            s.y = (s.y - delta_y).clamp(view_rect.top(), view_rect.bottom());
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn main() -> eframe::Result<()> {
+    std::panic::set_hook(Box::new(|info| {
+        let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
+        let _ = std::fs::write(log_path, format!("{info}\n"));
+    }));
+
     let initial_path = std::env::args()
         .nth(1)
         .map(PathBuf::from)
@@ -2396,9 +2724,14 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let res = eframe::run_native(
         "Fast Explorer",
         options,
         Box::new(move |cc| Ok(Box::new(FastExplorerApp::new(cc, initial_path)))),
-    )
+    );
+    if let Err(ref err) = res {
+        let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
+        let _ = std::fs::write(log_path, format!("run_native error: {err:?}\n"));
+    }
+    res
 }
