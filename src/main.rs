@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
@@ -106,6 +107,11 @@ struct FastExplorerApp {
     dragging_path: Option<PathBuf>,
     drop_target_dir: Option<PathBuf>,
 
+    // Type-ahead prefix jump state
+    type_ahead_buf: String,
+    type_ahead_at: Instant,
+    scroll_to_selected: bool,
+
     // Channels
     dir_tx: Sender<LoadDirReq>,
     dir_rx: Receiver<LoadDirResp>,
@@ -188,6 +194,10 @@ impl FastExplorerApp {
 
             dragging_path: None,
             drop_target_dir: None,
+
+            type_ahead_buf: String::new(),
+            type_ahead_at: Instant::now(),
+            scroll_to_selected: false,
 
             dir_tx,
             dir_rx,
@@ -485,6 +495,68 @@ impl FastExplorerApp {
         let entry_idx = self.filtered_indices[next_pos];
         if let Some(entry) = self.active_entries().get(entry_idx) {
             self.selected_path = Some(entry.path.clone());
+            self.scroll_to_selected = true;
+        }
+    }
+
+    fn jump_by_type_ahead(&mut self, typed: &str) {
+        let lower = typed.to_lowercase();
+        if self.type_ahead_at.elapsed() > Duration::from_millis(900) {
+            self.type_ahead_buf.clear();
+        }
+        self.type_ahead_buf.push_str(&lower);
+        self.type_ahead_at = Instant::now();
+
+        let entries = self.active_entries();
+        if self.filtered_indices.is_empty() {
+            return;
+        }
+
+        // First try matching the full accumulated prefix
+        let found = self.filtered_indices.iter().find(|&&idx| {
+            entries
+                .get(idx)
+                .map(|e| e.name_lower.starts_with(&self.type_ahead_buf))
+                .unwrap_or(false)
+        });
+
+        if let Some(&idx) = found {
+            if let Some(entry) = entries.get(idx) {
+                self.selected_path = Some(entry.path.clone());
+                self.scroll_to_selected = true;
+            }
+            return;
+        }
+
+        // If user pressed the same single key repeatedly (e.g. "mm"), cycle through matches for that letter
+        let single_char = self.type_ahead_buf.chars().next();
+        if let Some(ch) = single_char {
+            if self.type_ahead_buf.chars().all(|c| c == ch) {
+                self.type_ahead_buf = ch.to_string();
+                let prefix = self.type_ahead_buf.as_str();
+                let entries = self.active_entries();
+                let cur_pos = self
+                    .selected_path
+                    .as_ref()
+                    .and_then(|sel| {
+                        self.filtered_indices
+                            .iter()
+                            .position(|&idx| entries.get(idx).map(|e| &e.path == sel).unwrap_or(false))
+                    });
+                let len = self.filtered_indices.len();
+                let start = cur_pos.map(|p| (p + 1) % len).unwrap_or(0);
+                for offset in 0..len {
+                    let pos = (start + offset) % len;
+                    let idx = self.filtered_indices[pos];
+                    if let Some(entry) = entries.get(idx) {
+                        if entry.name_lower.starts_with(prefix) {
+                            self.selected_path = Some(entry.path.clone());
+                            self.scroll_to_selected = true;
+                            return;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -695,6 +767,18 @@ impl FastExplorerApp {
                     } else {
                         open_with_shell(&sel);
                     }
+                }
+            } else if !input.modifiers.ctrl && !input.modifiers.alt {
+                let mut typed = String::new();
+                for ev in &input.events {
+                    if let egui::Event::Text(t) = ev {
+                        if !t.trim().is_empty() {
+                            typed.push_str(t);
+                        }
+                    }
+                }
+                if !typed.is_empty() {
+                    self.jump_by_type_ahead(&typed);
                 }
             }
         }
@@ -1006,6 +1090,19 @@ impl FastExplorerApp {
         let col_type_w = self.col_type_w;
         let col_size_w = self.col_size_w;
 
+        if self.scroll_to_selected {
+            if let Some(sel) = &self.selected_path {
+                let entries = self.active_entries();
+                if let Some(target_row) = self.display_rows.iter().position(|r| match r {
+                    DisplayRow::Entry(idx) => entries.get(*idx).map(|e| &e.path == sel).unwrap_or(false),
+                    DisplayRow::GroupHeader { .. } => false,
+                }) {
+                    ensure_row_visible(ui, "details_scroll", target_row, row_height);
+                }
+            }
+            self.scroll_to_selected = false;
+        }
+
         egui::ScrollArea::vertical()
             .id_salt("details_scroll")
             .auto_shrink([false, false])
@@ -1248,7 +1345,20 @@ impl FastExplorerApp {
         let mut open_file: Option<PathBuf> = None;
         let mut context_action: Option<ContextAction> = None;
 
+        if self.scroll_to_selected {
+            if let Some(sel) = &self.selected_path {
+                let entries = self.active_entries();
+                if let Some(pos) = self.filtered_indices.iter().position(|&idx| {
+                    entries.get(idx).map(|e| &e.path == sel).unwrap_or(false)
+                }) {
+                    ensure_row_visible(ui, "grid_scroll", pos / cols, tile_h);
+                }
+            }
+            self.scroll_to_selected = false;
+        }
+
         egui::ScrollArea::vertical()
+            .id_salt("grid_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, tile_h, total_rows, |ui, row_range| {
                 for row_idx in row_range {
@@ -1376,7 +1486,20 @@ impl FastExplorerApp {
         let mut open_file: Option<PathBuf> = None;
         let mut context_action: Option<ContextAction> = None;
 
+        if self.scroll_to_selected {
+            if let Some(sel) = &self.selected_path {
+                let entries = self.active_entries();
+                if let Some(pos) = self.filtered_indices.iter().position(|&idx| {
+                    entries.get(idx).map(|e| &e.path == sel).unwrap_or(false)
+                }) {
+                    ensure_row_visible(ui, "tiles_scroll", pos / cols, tile_h);
+                }
+            }
+            self.scroll_to_selected = false;
+        }
+
         egui::ScrollArea::vertical()
+            .id_salt("tiles_scroll")
             .auto_shrink([false, false])
             .show_rows(ui, tile_h, total_rows, |ui, row_range| {
                 for row_idx in row_range {
@@ -2007,6 +2130,24 @@ fn draw_cell_text(
     ui.painter()
         .with_clip_rect(rect)
         .galley(egui::pos2(x, y), galley, color);
+}
+
+fn ensure_row_visible(ui: &mut egui::Ui, id_salt: &str, row_idx: usize, row_height: f32) {
+    let scroll_id = ui.make_persistent_id(id_salt);
+    let view_h = ui.available_height();
+    let row_step = row_height + ui.spacing().item_spacing.y;
+    let target_top = row_idx as f32 * row_step;
+    let target_bottom = target_top + row_height;
+
+    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
+        if target_top < state.offset.y {
+            state.offset.y = target_top;
+            state.store(ui.ctx(), scroll_id);
+        } else if target_bottom > state.offset.y + view_h {
+            state.offset.y = (target_bottom - view_h).max(0.0);
+            state.store(ui.ctx(), scroll_id);
+        }
+    }
 }
 
 fn group_key_for_entry(entry: &FileEntry, group_by: GroupBy, now_secs: i64) -> (String, i64) {
