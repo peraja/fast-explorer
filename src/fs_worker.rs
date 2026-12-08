@@ -1,0 +1,278 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crossbeam_channel::{Receiver, Sender};
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+
+use crate::shell_win::{
+    extract_shell_icon, extract_shell_large_icon, extract_shell_thumbnail, get_file_type_name,
+    IconRgba,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortCol {
+    Name,
+    Modified,
+    Type,
+    Size,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SortDir {
+    Asc,
+    Desc,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileEntry {
+    pub name: String,
+    pub name_lower: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_secs: i64,
+    pub type_name: String,
+    pub small_icon_key: String,
+    pub large_icon_key: String,
+    pub thumb_key: String,
+    pub preview_key: String,
+    pub use_file_attrs_for_icon: bool,
+}
+
+pub struct LoadDirReq {
+    pub seq: u64,
+    pub path: PathBuf,
+}
+
+pub struct LoadDirResp {
+    pub seq: u64,
+    pub path: PathBuf,
+    pub entries: Vec<FileEntry>,
+    pub error: Option<String>,
+}
+
+pub struct IconReq {
+    pub key: String,
+    pub path: PathBuf,
+    pub want_thumb: bool,
+    pub large: bool,
+    pub thumb_size: i32,
+    pub use_file_attrs: bool,
+}
+
+pub struct IconResp {
+    pub key: String,
+    pub rgba: IconRgba,
+}
+
+pub fn spawn_dir_worker(
+    rx: Receiver<LoadDirReq>,
+    tx: Sender<LoadDirResp>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        while let Ok(mut req) = rx.recv() {
+            // Drain to latest request so rapid navigation never queues up stale work
+            while let Ok(newer) = rx.try_recv() {
+                req = newer;
+            }
+
+            let mut entries = Vec::new();
+            let mut error = None;
+            let mut type_cache: HashMap<String, String> = HashMap::new();
+
+            match std::fs::read_dir(&req.path) {
+                Ok(rd) => {
+                    for item in rd.flatten() {
+                        let path = item.path();
+                        let name = item.file_name().to_string_lossy().into_owned();
+                        let name_lower = name.to_lowercase();
+                        let meta = item.metadata().ok();
+                        let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                        let size = if is_dir {
+                            0
+                        } else {
+                            meta.as_ref().map(|m| m.len()).unwrap_or(0)
+                        };
+                        let modified_secs = meta
+                            .as_ref()
+                            .and_then(|m| m.modified().ok())
+                            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs() as i64)
+                            .unwrap_or(0);
+
+                        let ext_lower = if is_dir {
+                            String::new()
+                        } else {
+                            path.extension()
+                                .and_then(|e| e.to_str())
+                                .map(|e| e.to_lowercase())
+                                .unwrap_or_default()
+                        };
+
+                        let type_name = if is_dir {
+                            "File folder".to_string()
+                        } else if let Some(cached) = type_cache.get(&ext_lower) {
+                            cached.clone()
+                        } else {
+                            let t = get_file_type_name(&path, false);
+                            type_cache.insert(ext_lower.clone(), t.clone());
+                            t
+                        };
+
+                        // Preserve per-file icons for .exe/.ico/.lnk and folders; cache other extensions by ext
+                        let per_file_icon =
+                            is_dir || matches!(ext_lower.as_str(), "exe" | "ico" | "lnk" | "");
+                        let small_icon_key = if is_dir {
+                            // Keep custom folder icons (Desktop, Downloads, etc.)
+                            format!("dir:{}", path.display())
+                        } else if per_file_icon {
+                            format!("file:{}", path.display())
+                        } else {
+                            format!("ext:{ext_lower}")
+                        };
+                        let large_icon_key = format!("l{small_icon_key}");
+                        let thumb_key = format!("thumb:{}", path.display());
+                        let preview_key = format!("prev:{}", path.display());
+
+                        entries.push(FileEntry {
+                            name,
+                            name_lower,
+                            path,
+                            is_dir,
+                            size,
+                            modified_secs,
+                            type_name,
+                            small_icon_key,
+                            large_icon_key,
+                            thumb_key,
+                            preview_key,
+                            use_file_attrs_for_icon: !per_file_icon,
+                        });
+                    }
+                }
+                Err(e) => {
+                    error = Some(e.to_string());
+                }
+            }
+
+            sort_entries(&mut entries, SortCol::Name, SortDir::Asc);
+
+            let _ = tx.send(LoadDirResp {
+                seq: req.seq,
+                path: req.path,
+                entries,
+                error,
+            });
+            ctx.request_repaint();
+        }
+    });
+}
+
+pub fn sort_entries(entries: &mut [FileEntry], col: SortCol, dir: SortDir) {
+    entries.sort_by(|a, b| {
+        // Folders always first
+        match (a.is_dir, b.is_dir) {
+            (true, false) => return std::cmp::Ordering::Less,
+            (false, true) => return std::cmp::Ordering::Greater,
+            _ => {}
+        }
+        let ord = match col {
+            SortCol::Name => a.name_lower.cmp(&b.name_lower),
+            SortCol::Modified => a.modified_secs.cmp(&b.modified_secs),
+            SortCol::Type => a.type_name.cmp(&b.type_name).then_with(|| a.name_lower.cmp(&b.name_lower)),
+            SortCol::Size => a.size.cmp(&b.size).then_with(|| a.name_lower.cmp(&b.name_lower)),
+        };
+        match dir {
+            SortDir::Asc => ord,
+            SortDir::Desc => ord.reverse(),
+        }
+    });
+}
+
+pub fn spawn_icon_worker(
+    rx: Receiver<IconReq>,
+    tx: Sender<IconResp>,
+    ctx: egui::Context,
+) {
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+
+        while let Ok(req) = rx.recv() {
+            let rgba = if req.want_thumb {
+                let sz = if req.thumb_size > 0 { req.thumb_size } else { 96 };
+                extract_shell_thumbnail(&req.path, sz)
+                    .or_else(|| extract_shell_large_icon(&req.path, sz.min(256)))
+                    .or_else(|| extract_shell_icon(&req.path, true, req.use_file_attrs))
+            } else if req.large {
+                extract_shell_large_icon(&req.path, 64)
+                    .or_else(|| extract_shell_icon(&req.path, true, req.use_file_attrs))
+            } else {
+                extract_shell_icon(&req.path, false, req.use_file_attrs)
+            };
+
+            if let Some(rgba) = rgba {
+                let _ = tx.send(IconResp { key: req.key, rgba });
+                ctx.request_repaint();
+            }
+        }
+
+        unsafe {
+            CoUninitialize();
+        }
+    });
+}
+
+pub fn format_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if b < MB {
+        format!("{:.0} KB", (b / KB).ceil())
+    } else if b < GB {
+        format!("{:.1} MB", b / MB)
+    } else {
+        format!("{:.2} GB", b / GB)
+    }
+}
+
+pub fn format_timestamp(secs: i64) -> String {
+    if secs <= 0 {
+        return String::new();
+    }
+    // Convert unix seconds to local-ish YYYY-MM-DD HH:MM without heavy chrono dep
+    let days_since_epoch = secs / 86400;
+    let rem = secs % 86400;
+    let hour = (rem / 3600 + 8) % 24; // UTC+8 default display
+    let min = (rem % 3600) / 60;
+    let (y, m, d) = civil_from_days(days_since_epoch);
+    format!("{d:02}/{m:02}/{y:04} {hour:02}:{min:02}")
+}
+
+fn civil_from_days(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+#[allow(dead_code)]
+fn _now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}

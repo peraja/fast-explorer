@@ -1,0 +1,379 @@
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{HWND, MAX_PATH, SIZE};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::UI::Shell::{
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Profile, FOLDERID_Videos, IShellItemImageFactory, SHCreateItemFromParsingName,
+    SHFileOperationW, SHGetFileInfoW, SHGetKnownFolderPath, ShellExecuteW, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FO_DELETE, KF_FLAG_DEFAULT, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL};
+
+#[derive(Clone, Debug)]
+pub struct IconRgba {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SidebarPlace {
+    pub label: String,
+    pub path: PathBuf,
+}
+
+fn to_wide(s: &OsStr) -> Vec<u16> {
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+fn to_wide_str(s: &str) -> Vec<u16> {
+    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+}
+
+pub fn get_known_folders() -> Vec<SidebarPlace> {
+    let defs = [
+        ("Home", &FOLDERID_Profile),
+        ("Desktop", &FOLDERID_Desktop),
+        ("Downloads", &FOLDERID_Downloads),
+        ("Documents", &FOLDERID_Documents),
+        ("Pictures", &FOLDERID_Pictures),
+        ("Music", &FOLDERID_Music),
+        ("Videos", &FOLDERID_Videos),
+    ];
+
+    let mut out = Vec::new();
+    for (label, id) in defs {
+        unsafe {
+            if let Ok(pwstr) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) {
+                let s = pwstr.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(pwstr.0 as *const _));
+                if !s.is_empty() {
+                    out.push(SidebarPlace {
+                        label: label.to_string(),
+                        path: PathBuf::from(s),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn get_drives() -> Vec<SidebarPlace> {
+    let mut out = Vec::new();
+    let mask = unsafe { GetLogicalDrives() };
+    for i in 0..26 {
+        if (mask & (1 << i)) != 0 {
+            let letter = (b'A' + i as u8) as char;
+            let root = format!("{letter}:\\");
+            let wide_root = to_wide_str(&root);
+            let mut vol_name = [0u16; MAX_PATH as usize];
+            let ok = unsafe {
+                GetVolumeInformationW(
+                    PCWSTR(wide_root.as_ptr()),
+                    Some(&mut vol_name),
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let label = if ok.is_ok() {
+                let len = vol_name.iter().position(|&c| c == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&vol_name[..len]);
+                if name.is_empty() {
+                    format!("Local Disk ({letter}:)")
+                } else {
+                    format!("{name} ({letter}:)")
+                }
+            } else {
+                format!("Drive ({letter}:)")
+            };
+            out.push(SidebarPlace {
+                label,
+                path: PathBuf::from(root),
+            });
+        }
+    }
+    out
+}
+
+/// Extract the exact Windows Shell icon for a path (or extension if `use_file_attrs` is true).
+pub fn extract_shell_icon(path: &Path, large: bool, use_file_attrs: bool) -> Option<IconRgba> {
+    let wide = to_wide(path.as_os_str());
+    let mut shfi = SHFILEINFOW::default();
+    let mut flags = SHGFI_ICON | if large { SHGFI_LARGEICON } else { SHGFI_SMALLICON };
+    if use_file_attrs {
+        flags |= SHGFI_USEFILEATTRIBUTES;
+    }
+
+    let res = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
+
+    if res == 0 || shfi.hIcon.is_invalid() {
+        return None;
+    }
+
+    let rgba = hicon_to_rgba(shfi.hIcon);
+    unsafe {
+        let _ = DestroyIcon(shfi.hIcon);
+    }
+    rgba
+}
+
+pub fn get_file_type_name(path: &Path, is_dir: bool) -> String {
+    if is_dir {
+        return "File folder".to_string();
+    }
+    let wide = to_wide(path.as_os_str());
+    let mut shfi = SHFILEINFOW::default();
+    let res = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(wide.as_ptr()),
+            windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL,
+            Some(&mut shfi),
+            std::mem::size_of::<SHFILEINFOW>() as u32,
+            SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES,
+        )
+    };
+    if res != 0 {
+        let len = shfi.szTypeName.iter().position(|&c| c == 0).unwrap_or(0);
+        let s = String::from_utf16_lossy(&shfi.szTypeName[..len]);
+        if !s.is_empty() {
+            return s;
+        }
+    }
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| format!("{} File", e.to_uppercase()))
+        .unwrap_or_else(|| "File".to_string())
+}
+
+/// Extract a crisp large Windows Shell icon (without file content thumbnail) using IShellItemImageFactory.
+pub fn extract_shell_large_icon(path: &Path, size: i32) -> Option<IconRgba> {
+    let wide = to_wide(path.as_os_str());
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? };
+
+    let sz = SIZE { cx: size, cy: size };
+    let hbmp = unsafe {
+        factory
+            .GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK)
+            .ok()?
+    };
+
+    let rgba = hbitmap_to_rgba(hbmp);
+    unsafe {
+        let _ = DeleteObject(hbmp);
+    }
+    rgba
+}
+
+/// Extract a real Windows Shell thumbnail (for images, PDFs, Office docs, videos, etc.)
+/// using IShellItemImageFactory. Must be called from a COM-initialized thread.
+pub fn extract_shell_thumbnail(path: &Path, size: i32) -> Option<IconRgba> {
+    let wide = to_wide(path.as_os_str());
+    let factory: IShellItemImageFactory =
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? };
+
+    let sz = SIZE { cx: size, cy: size };
+    let hbmp = unsafe {
+        factory
+            .GetImage(sz, SIIGBF_THUMBNAILONLY | SIIGBF_BIGGERSIZEOK)
+            .or_else(|_| factory.GetImage(sz, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK))
+            .ok()?
+    };
+
+    let rgba = hbitmap_to_rgba(hbmp);
+    unsafe {
+        let _ = DeleteObject(hbmp);
+    }
+    rgba
+}
+
+fn hicon_to_rgba(hicon: HICON) -> Option<IconRgba> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        if GetIconInfo(hicon, &mut info).is_err() {
+            return None;
+        }
+        let color_bmp = info.hbmColor;
+        let mask_bmp = info.hbmMask;
+
+        let rgba = if !color_bmp.is_invalid() {
+            hbitmap_to_rgba(color_bmp)
+        } else {
+            None
+        };
+
+        if !color_bmp.is_invalid() {
+            let _ = DeleteObject(color_bmp);
+        }
+        if !mask_bmp.is_invalid() {
+            let _ = DeleteObject(mask_bmp);
+        }
+        rgba
+    }
+}
+
+fn hbitmap_to_rgba(hbmp: HBITMAP) -> Option<IconRgba> {
+    unsafe {
+        let mut bmp = BITMAP::default();
+        if GetObjectW(
+            hbmp,
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bmp as *mut _ as *mut _),
+        ) == 0
+        {
+            return None;
+        }
+        let w = bmp.bmWidth;
+        let h = bmp.bmHeight.abs();
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+
+        let hdc = CreateCompatibleDC(None);
+        if hdc.is_invalid() {
+            return None;
+        }
+
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        let lines = GetDIBits(
+            hdc,
+            hbmp,
+            0,
+            h as u32,
+            Some(buf.as_mut_ptr() as *mut _),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(hdc);
+
+        if lines == 0 {
+            return None;
+        }
+
+        // Convert BGRA -> RGBA
+        let mut any_alpha = false;
+        for px in buf.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            if px[3] != 0 {
+                any_alpha = true;
+            }
+        }
+        if !any_alpha {
+            for px in buf.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+
+        Some(IconRgba {
+            width: w as usize,
+            height: h as usize,
+            pixels: buf,
+        })
+    }
+}
+
+pub fn open_with_shell(path: &Path) {
+    let wide_op = to_wide_str("open");
+    let wide_path = to_wide(path.as_os_str());
+    unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(wide_op.as_ptr()),
+            PCWSTR(wide_path.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+pub fn open_in_windows_explorer(path: &Path) {
+    let wide_op = to_wide_str("open");
+    let wide_exe = to_wide_str("explorer.exe");
+    let arg = if path.is_dir() {
+        format!("\"{}\"", path.display())
+    } else {
+        format!("/select,\"{}\"", path.display())
+    };
+    let wide_arg = to_wide_str(&arg);
+    unsafe {
+        ShellExecuteW(
+            HWND::default(),
+            PCWSTR(wide_op.as_ptr()),
+            PCWSTR(wide_exe.as_ptr()),
+            PCWSTR(wide_arg.as_ptr()),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+pub fn move_to_recycle_bin(path: &Path) -> bool {
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    // Double null-terminated
+    wide.push(0);
+    wide.push(0);
+
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: HWND::default(),
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(wide.as_ptr()),
+        pTo: PCWSTR::null(),
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0) as u16,
+        fAnyOperationsAborted: false.into(),
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: PCWSTR::null(),
+    };
+
+    let res = unsafe { SHFileOperationW(&mut op) };
+    res == 0 && !op.fAnyOperationsAborted.as_bool()
+}
+
+pub fn preview_with_peek(path: &Path) -> bool {
+    let candidates = [
+        PathBuf::from(r"C:\Program Files\PowerToys\WinUI3Apps\PowerToys.Peek.UI.exe"),
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| PathBuf::from(p).join(r"PowerToys\WinUI3Apps\PowerToys.Peek.UI.exe"))
+            .unwrap_or_default(),
+    ];
+
+    for exe in candidates {
+        if exe.is_file() {
+            return std::process::Command::new(exe).arg(path).spawn().is_ok();
+        }
+    }
+    false
+}
