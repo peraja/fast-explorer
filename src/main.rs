@@ -896,7 +896,7 @@ impl FastExplorerApp {
                             .max_rect(rect)
                             .layout(egui::Layout::left_to_right(egui::Align::Center)),
                     );
-                    child_ui.set_clip_rect(rect);
+                    child_ui.set_clip_rect(ui.clip_rect().intersect(rect));
                     child_ui.spacing_mut().item_spacing.x = 0.0;
                     child_ui.add_space(8.0);
 
@@ -1092,7 +1092,7 @@ impl FastExplorerApp {
                             job.wrap.break_anywhere = true;
                             let galley = ui.fonts(|f| f.layout_job(job));
                             let text_pos = egui::pos2(rect.center().x, icon_rect.bottom() + 6.0);
-                            ui.painter().with_clip_rect(rect).galley(text_pos, galley, text_color);
+                            ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(text_pos, galley, text_color);
 
                             if resp.clicked() {
                                 self.selected_path = Some(entry.path.clone());
@@ -1182,7 +1182,7 @@ impl FastExplorerApp {
                                     .max_rect(rect)
                                     .layout(egui::Layout::left_to_right(egui::Align::Center)),
                             );
-                            tile_ui.set_clip_rect(rect);
+                            tile_ui.set_clip_rect(ui.clip_rect().intersect(rect));
                             tile_ui.add_space(8.0);
                             if let Some(id) = tex_id {
                                 tile_ui.image((id, Vec2::splat(44.0)));
@@ -1608,7 +1608,7 @@ fn sidebar_row(
             .max_rect(rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    row_ui.set_clip_rect(rect);
+    row_ui.set_clip_rect(ui.clip_rect().intersect(rect));
     row_ui.add_space(6.0);
     if let Some(id) = tex_id {
         row_ui.image((id, Vec2::splat(17.0)));
@@ -1669,7 +1669,7 @@ fn header_cell(
     } else {
         egui::pos2(rect.right() - 8.0, rect.center().y)
     };
-    ui.painter().with_clip_rect(rect).text(
+    ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).text(
         pos,
         align,
         text,

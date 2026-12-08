@@ -2,6 +2,8 @@
 
 A lightweight, GPU-accelerated file explorer for Windows written in Rust (`eframe`/`egui` + Windows Shell API), featuring a macOS Finder-inspired dark interface, native Windows icons & thumbnails, built-in Quick Look, and Everything-style background search indexing.
 
+![Fast Explorer](assets/screenshot.jpg)
+
 ## Features
 
 - **Native Windows Icons & Thumbnails:** Preserves system icons and thumbnails (`.pdf`, `.docx`, `.xlsx`, images, custom folder/drive icons) via `SHGetFileInfoW` and `IShellItemImageFactory`.
