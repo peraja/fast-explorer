@@ -1549,6 +1549,7 @@ impl FastExplorerApp {
                             &entry,
                             self.has_notepad_pp,
                             !self.clipboard_paths.is_empty(),
+                            self.is_searching(),
                         ) {
                             context_action = Some(act);
                         }
@@ -1723,6 +1724,7 @@ impl FastExplorerApp {
                                     &entry,
                                     self.has_notepad_pp,
                                     !self.clipboard_paths.is_empty(),
+                                    self.is_searching(),
                                 ) {
                                     context_action = Some(act);
                                 }
@@ -1906,6 +1908,7 @@ impl FastExplorerApp {
                                     &entry,
                                     self.has_notepad_pp,
                                     !self.clipboard_paths.is_empty(),
+                                    self.is_searching(),
                                 ) {
                                     context_action = Some(act);
                                 }
@@ -2656,6 +2659,7 @@ fn show_item_context_menu(
     entry: &FileEntry,
     has_notepad_pp: bool,
     can_paste: bool,
+    is_searching: bool,
 ) -> Option<ContextAction> {
     let mut act = None;
     if ui.button("Open").clicked() {
@@ -2702,7 +2706,7 @@ fn show_item_context_menu(
         act = Some(ContextAction::CompressZip(entry.path.clone()));
         ui.close_menu();
     }
-    if ui.button("Open containing folder").clicked() {
+    if is_searching && ui.button("Open containing folder").clicked() {
         act = Some(ContextAction::OpenFolder(entry.path.clone()));
         ui.close_menu();
     }
