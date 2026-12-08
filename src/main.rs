@@ -35,6 +35,21 @@ enum ViewMode {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupBy {
+    None,
+    Name,
+    DateModified,
+    Type,
+    Size,
+}
+
+#[derive(Clone)]
+enum DisplayRow {
+    GroupHeader { title: String, count: usize },
+    Entry(usize),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum IconKind {
     Small,
     LargeIcon,
@@ -69,6 +84,9 @@ struct FastExplorerApp {
 
     sort_col: SortCol,
     sort_dir: SortDir,
+    group_by: GroupBy,
+    collapsed_groups: HashSet<String>,
+    display_rows: Vec<DisplayRow>,
     view_mode: ViewMode,
     show_preview_pane: bool,
     show_quick_look: bool,
@@ -148,6 +166,9 @@ impl FastExplorerApp {
 
             sort_col: SortCol::Name,
             sort_dir: SortDir::Asc,
+            group_by: GroupBy::None,
+            collapsed_groups: HashSet::new(),
+            display_rows: Vec::new(),
             view_mode: ViewMode::Details,
             show_preview_pane: false,
             show_quick_look: false,
@@ -271,21 +292,77 @@ impl FastExplorerApp {
     }
 
     fn rebuild_filter(&mut self) {
-        let q = self.search_query.trim();
+        let q = self.search_query.trim().to_string();
         if q.is_empty() {
             self.search_results.clear();
             self.search_total_matches = 0;
             self.filtered_indices = (0..self.all_entries.len()).collect();
+            self.rebuild_display_rows();
         } else {
             self.filtered_indices = (0..self.search_results.len()).collect();
+            self.rebuild_display_rows();
             self.search_seq += 1;
             let _ = self.search_tx.send(SearchReq {
                 seq: self.search_seq,
-                query: q.to_string(),
+                query: q,
                 scope_path: self.current_path.clone(),
                 all_drives: self.search_all_drives,
             });
         }
+    }
+
+    fn rebuild_display_rows(&mut self) {
+        if self.group_by == GroupBy::None {
+            self.display_rows = self
+                .filtered_indices
+                .iter()
+                .map(|&i| DisplayRow::Entry(i))
+                .collect();
+            return;
+        }
+
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let mut groups: Vec<(String, i64, Vec<usize>)> = Vec::new();
+        let mut group_map: HashMap<String, usize> = HashMap::new();
+
+        {
+            let entries = self.active_entries();
+            for &idx in &self.filtered_indices {
+                let Some(entry) = entries.get(idx) else {
+                    continue;
+                };
+                let (label, order) = group_key_for_entry(entry, self.group_by, now_secs);
+                if let Some(&g_idx) = group_map.get(&label) {
+                    groups[g_idx].2.push(idx);
+                } else {
+                    let g_idx = groups.len();
+                    group_map.insert(label.clone(), g_idx);
+                    groups.push((label, order, vec![idx]));
+                }
+            }
+        }
+
+        groups.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let mut rows = Vec::with_capacity(self.filtered_indices.len() + groups.len());
+        for (title, _, indices) in groups {
+            let count = indices.len();
+            let collapsed = self.collapsed_groups.contains(&title);
+            rows.push(DisplayRow::GroupHeader {
+                title: title.clone(),
+                count,
+            });
+            if !collapsed {
+                for idx in indices {
+                    rows.push(DisplayRow::Entry(idx));
+                }
+            }
+        }
+        self.display_rows = rows;
     }
 
     fn change_sort(&mut self, col: SortCol) {
@@ -305,6 +382,7 @@ impl FastExplorerApp {
             sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
             self.filtered_indices = (0..self.all_entries.len()).collect();
         }
+        self.rebuild_display_rows();
     }
 
     fn poll_workers(&mut self, ctx: &egui::Context) {
@@ -316,6 +394,7 @@ impl FastExplorerApp {
                 sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
                 if !self.is_searching() {
                     self.filtered_indices = (0..self.all_entries.len()).collect();
+                    self.rebuild_display_rows();
                 }
             }
         }
@@ -325,6 +404,7 @@ impl FastExplorerApp {
                 self.search_results = resp.entries;
                 self.search_total_matches = resp.total_matches;
                 self.filtered_indices = (0..self.search_results.len()).collect();
+                self.rebuild_display_rows();
             }
         }
 
@@ -497,6 +577,39 @@ impl FastExplorerApp {
         }
     }
 
+    fn delete_selected_and_advance(&mut self) {
+        let Some(sel) = self.selected_path.clone() else {
+            return;
+        };
+
+        let cur_pos = {
+            let entries = self.active_entries();
+            self.filtered_indices
+                .iter()
+                .position(|&idx| entries.get(idx).map(|e| e.path == sel).unwrap_or(false))
+        };
+
+        if !move_to_recycle_bin(&sel) {
+            return;
+        }
+
+        self.all_entries.retain(|e| e.path != sel);
+        self.search_results.retain(|e| e.path != sel);
+        self.filtered_indices = (0..self.active_entries().len()).collect();
+        self.rebuild_display_rows();
+
+        let entries = self.active_entries();
+        if entries.is_empty() {
+            self.selected_path = None;
+            self.show_quick_look = false;
+        } else if let Some(pos) = cur_pos {
+            let next_idx = pos.min(entries.len() - 1);
+            self.selected_path = Some(entries[next_idx].path.clone());
+        } else {
+            self.selected_path = Some(entries[0].path.clone());
+        }
+    }
+
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let input = ctx.input(|i| i.clone());
 
@@ -535,11 +648,7 @@ impl FastExplorerApp {
             }
         }
         if input.key_pressed(Key::Delete) && self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
-            if let Some(sel) = self.selected_path.clone() {
-                if move_to_recycle_bin(&sel) {
-                    self.refresh();
-                }
-            }
+            self.delete_selected_and_advance();
         }
         if input.key_pressed(Key::Backspace)
             && self.renaming_path.is_none()
@@ -612,7 +721,7 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 615.0).max(110.0);
+                    let avail = (ui.available_width() - 695.0).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -669,6 +778,30 @@ impl FastExplorerApp {
                     if ui.selectable_label(self.view_mode == ViewMode::Tiles, "▦ Tiles").clicked() {
                         self.view_mode = ViewMode::Tiles;
                     }
+                    let group_label = match self.group_by {
+                        GroupBy::None => "Group: None",
+                        GroupBy::Name => "Group: Name",
+                        GroupBy::DateModified => "Group: Date",
+                        GroupBy::Type => "Group: Kind",
+                        GroupBy::Size => "Group: Size",
+                    };
+                    ui.menu_button(group_label, |ui| {
+                        let opts = [
+                            (GroupBy::None, "None"),
+                            (GroupBy::Name, "Name (A-Z)"),
+                            (GroupBy::DateModified, "Date Modified"),
+                            (GroupBy::Type, "Kind / Type"),
+                            (GroupBy::Size, "Size"),
+                        ];
+                        for (g, label) in opts {
+                            if ui.selectable_label(self.group_by == g, label).clicked() {
+                                self.group_by = g;
+                                self.collapsed_groups.clear();
+                                self.rebuild_display_rows();
+                                ui.close_menu();
+                            }
+                        }
+                    });
                     ui.separator();
                     if ui
                         .selectable_label(self.show_preview_pane, "👁 Preview")
@@ -835,11 +968,12 @@ impl FastExplorerApp {
         ui.separator();
         ui.add_space(2.0);
 
-        let total = self.filtered_indices.len();
+        let total = self.display_rows.len();
         let row_height = 24.0;
         let mut open_dir: Option<PathBuf> = None;
         let mut open_file: Option<PathBuf> = None;
         let mut context_action: Option<ContextAction> = None;
+        let mut toggle_group: Option<String> = None;
 
         let col_mod_w = self.col_modified_w;
         let col_type_w = self.col_type_w;
@@ -854,8 +988,45 @@ impl FastExplorerApp {
                     .max(min_name_w);
 
                 for row_idx in row_range {
-                    let Some(&entry_idx) = self.filtered_indices.get(row_idx) else {
+                    let Some(disp_row) = self.display_rows.get(row_idx).cloned() else {
                         continue;
+                    };
+                    let entry_idx = match disp_row {
+                        DisplayRow::GroupHeader { title, count } => {
+                            let collapsed = self.collapsed_groups.contains(&title);
+                            let (g_rect, g_resp) = ui.allocate_exact_size(
+                                Vec2::new(row_avail_w, row_height),
+                                Sense::click(),
+                            );
+                            if g_resp.hovered() {
+                                ui.painter().rect_filled(
+                                    g_rect,
+                                    Rounding::same(4.0),
+                                    Color32::from_rgb(44, 44, 48),
+                                );
+                            }
+                            let arrow = if collapsed { ">" } else { "v" };
+                            let label = format!("{arrow}  {title} ({count})");
+                            ui.painter().with_clip_rect(ui.clip_rect().intersect(g_rect)).text(
+                                egui::pos2(g_rect.left() + 8.0, g_rect.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                label,
+                                egui::FontId::proportional(12.5),
+                                Color32::from_rgb(100, 175, 255),
+                            );
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(g_rect.left() + 8.0, g_rect.bottom() - 1.0),
+                                    egui::pos2(g_rect.right() - 8.0, g_rect.bottom() - 1.0),
+                                ],
+                                Stroke::new(1.0_f32, Color32::from_rgb(52, 52, 56)),
+                            );
+                            if g_resp.clicked() {
+                                toggle_group = Some(title);
+                            }
+                            continue;
+                        }
+                        DisplayRow::Entry(idx) => idx,
                     };
                     let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
                         continue;
@@ -1001,6 +1172,12 @@ impl FastExplorerApp {
                 }
             });
 
+        if let Some(g) = toggle_group {
+            if !self.collapsed_groups.remove(&g) {
+                self.collapsed_groups.insert(g);
+            }
+            self.rebuild_display_rows();
+        }
         if let Some(dir) = open_dir {
             self.load_dir(dir, true);
         } else if let Some(file) = open_file {
@@ -1281,7 +1458,9 @@ impl FastExplorerApp {
                 self.focus_rename = true;
             }
             ContextAction::Delete(p) => {
-                if move_to_recycle_bin(&p) {
+                if self.selected_path.as_ref() == Some(&p) {
+                    self.delete_selected_and_advance();
+                } else if move_to_recycle_bin(&p) {
                     self.refresh();
                 }
             }
@@ -1434,6 +1613,7 @@ impl FastExplorerApp {
 
         let mut close = false;
         let mut step: isize = 0;
+        let mut do_delete = false;
 
         egui::Window::new("quick_look_modal")
             .title_bar(false)
@@ -1478,6 +1658,9 @@ impl FastExplorerApp {
                         if ui.button("PowerToys Peek").clicked() {
                             preview_with_peek(&entry.path);
                         }
+                        if ui.button("Delete").on_hover_text("Move to Recycle Bin (Del)").clicked() {
+                            do_delete = true;
+                        }
                     });
                 });
                 ui.separator();
@@ -1516,6 +1699,8 @@ impl FastExplorerApp {
 
         if close {
             self.show_quick_look = false;
+        } else if do_delete {
+            self.delete_selected_and_advance();
         } else if step != 0 {
             self.step_selection(step);
         }
@@ -1732,6 +1917,58 @@ fn draw_cell_text(
     ui.painter()
         .with_clip_rect(rect)
         .galley(egui::pos2(x, y), galley, color);
+}
+
+fn group_key_for_entry(entry: &FileEntry, group_by: GroupBy, now_secs: i64) -> (String, i64) {
+    match group_by {
+        GroupBy::None => (String::new(), 0),
+        GroupBy::Type => {
+            if entry.is_dir {
+                ("Folders".to_string(), 0)
+            } else {
+                (entry.type_name.clone(), 1)
+            }
+        }
+        GroupBy::DateModified => {
+            let age = (now_secs - entry.modified_secs).max(0);
+            if age < 86_400 {
+                ("Today".to_string(), 0)
+            } else if age < 2 * 86_400 {
+                ("Yesterday".to_string(), 1)
+            } else if age < 7 * 86_400 {
+                ("Earlier this week".to_string(), 2)
+            } else if age < 30 * 86_400 {
+                ("Earlier this month".to_string(), 3)
+            } else {
+                ("Older".to_string(), 4)
+            }
+        }
+        GroupBy::Size => {
+            if entry.is_dir {
+                ("Folders".to_string(), 0)
+            } else if entry.size == 0 {
+                ("Empty (0 KB)".to_string(), 1)
+            } else if entry.size < 100 * 1024 {
+                ("Tiny (< 100 KB)".to_string(), 2)
+            } else if entry.size < 1024 * 1024 {
+                ("Small (< 1 MB)".to_string(), 3)
+            } else if entry.size < 16 * 1024 * 1024 {
+                ("Medium (< 16 MB)".to_string(), 4)
+            } else {
+                ("Large (>= 16 MB)".to_string(), 5)
+            }
+        }
+        GroupBy::Name => {
+            let ch = entry.name_lower.chars().next().unwrap_or('#');
+            if ch.is_ascii_alphabetic() {
+                (ch.to_ascii_uppercase().to_string(), 1)
+            } else if ch.is_ascii_digit() {
+                ("0 - 9".to_string(), 0)
+            } else {
+                ("Symbols".to_string(), 2)
+            }
+        }
+    }
 }
 
 enum ContextAction {
