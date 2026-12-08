@@ -663,10 +663,7 @@ pub fn is_image_path(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())
         .unwrap_or_default();
-    matches!(
-        ext.as_str(),
-        "jpg" | "jpeg" | "png" | "bmp" | "webp" | "gif" | "tif" | "tiff"
-    )
+    matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "bmp")
 }
 
 pub fn set_desktop_background(path: &Path) -> bool {
