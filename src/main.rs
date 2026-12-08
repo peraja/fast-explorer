@@ -24,9 +24,10 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     compress_to_zip, extract_archive, find_notepad_pp, get_drives, get_known_folders,
-    is_archive_path, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
+    is_archive_path, is_image_path, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
     open_in_windows_explorer, open_with_dialog, open_with_shell, preview_with_peek,
-    show_properties_dialog, start_os_files_drag, transfer_items_with_shell, SidebarPlace,
+    set_desktop_background, show_properties_dialog, start_os_files_drag, transfer_items_with_shell,
+    SidebarPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1945,6 +1946,9 @@ impl FastExplorerApp {
             ContextAction::OpenWith(p) => {
                 open_with_dialog(&p);
             }
+            ContextAction::SetBackground(p) => {
+                set_desktop_background(&p);
+            }
             ContextAction::EditNotepadPP(p) => {
                 open_in_notepad_pp(&p);
             }
@@ -2640,6 +2644,7 @@ enum ContextAction {
     OpenFolder(PathBuf),
     Preview(PathBuf),
     OpenWith(PathBuf),
+    SetBackground(PathBuf),
     EditNotepadPP(PathBuf),
     OpenTerminal(PathBuf),
     Extract(PathBuf, bool),
@@ -2672,6 +2677,10 @@ fn show_item_context_menu(
     }
     if !entry.is_dir && ui.button("Open with...").clicked() {
         act = Some(ContextAction::OpenWith(entry.path.clone()));
+        ui.close_menu();
+    }
+    if !entry.is_dir && is_image_path(&entry.path) && ui.button("Set as desktop background").clicked() {
+        act = Some(ContextAction::SetBackground(entry.path.clone()));
         ui.close_menu();
     }
 
