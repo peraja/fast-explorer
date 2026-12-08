@@ -1,10 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod fs_worker;
+mod indexer;
 mod shell_win;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
@@ -17,6 +20,7 @@ use fs_worker::{
     format_size, format_timestamp, sort_entries, spawn_dir_worker, spawn_icon_worker, FileEntry,
     IconReq, IconResp, LoadDirReq, LoadDirResp, SortCol, SortDir,
 };
+use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     get_drives, get_known_folders, move_to_recycle_bin, open_in_windows_explorer, open_with_shell,
     preview_with_peek, SidebarPlace,
@@ -53,6 +57,11 @@ struct FastExplorerApp {
 
     all_entries: Vec<FileEntry>,
     filtered_indices: Vec<usize>,
+    search_results: Vec<FileEntry>,
+    search_total_matches: usize,
+    search_all_drives: bool,
+    search_seq: u64,
+    last_indexed_count_for_search: usize,
     selected_path: Option<PathBuf>,
     loading: bool,
     error_msg: Option<String>,
@@ -80,6 +89,9 @@ struct FastExplorerApp {
     dir_rx: Receiver<LoadDirResp>,
     icon_tx: Sender<IconReq>,
     icon_rx: Receiver<IconResp>,
+    search_tx: Sender<SearchReq>,
+    search_rx: Receiver<SearchResp>,
+    index_stats: Arc<IndexStats>,
 
     // GPU Texture Cache
     textures: HashMap<String, TextureHandle>,
@@ -97,6 +109,14 @@ impl FastExplorerApp {
         let (icon_tx, icon_worker_rx) = unbounded();
         let (icon_worker_tx, icon_rx) = unbounded();
         spawn_icon_worker(icon_worker_rx, icon_worker_tx, cc.egui_ctx.clone());
+
+        let (search_tx, search_worker_rx) = unbounded();
+        let (search_worker_tx, search_rx) = unbounded();
+        let index_stats = spawn_indexer_and_search(
+            search_worker_rx,
+            search_worker_tx,
+            cc.egui_ctx.clone(),
+        );
 
         let pinned_places = get_known_folders();
         let drives = get_drives();
@@ -116,6 +136,11 @@ impl FastExplorerApp {
 
             all_entries: Vec::new(),
             filtered_indices: Vec::new(),
+            search_results: Vec::new(),
+            search_total_matches: 0,
+            search_all_drives: false,
+            search_seq: 0,
+            last_indexed_count_for_search: 0,
             selected_path: None,
             loading: false,
             error_msg: None,
@@ -140,6 +165,9 @@ impl FastExplorerApp {
             dir_rx,
             icon_tx,
             icon_rx,
+            search_tx,
+            search_rx,
+            index_stats,
 
             textures: HashMap::new(),
             requested_icons: HashSet::new(),
@@ -230,18 +258,33 @@ impl FastExplorerApp {
         self.load_dir(p, false);
     }
 
+    fn is_searching(&self) -> bool {
+        !self.search_query.trim().is_empty()
+    }
+
+    fn active_entries(&self) -> &[FileEntry] {
+        if self.is_searching() {
+            &self.search_results
+        } else {
+            &self.all_entries
+        }
+    }
+
     fn rebuild_filter(&mut self) {
-        let q = self.search_query.trim().to_lowercase();
+        let q = self.search_query.trim();
         if q.is_empty() {
+            self.search_results.clear();
+            self.search_total_matches = 0;
             self.filtered_indices = (0..self.all_entries.len()).collect();
         } else {
-            self.filtered_indices = self
-                .all_entries
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| e.name_lower.contains(&q))
-                .map(|(i, _)| i)
-                .collect();
+            self.filtered_indices = (0..self.search_results.len()).collect();
+            self.search_seq += 1;
+            let _ = self.search_tx.send(SearchReq {
+                seq: self.search_seq,
+                query: q.to_string(),
+                scope_path: self.current_path.clone(),
+                all_drives: self.search_all_drives,
+            });
         }
     }
 
@@ -255,8 +298,13 @@ impl FastExplorerApp {
             self.sort_col = col;
             self.sort_dir = SortDir::Asc;
         }
-        sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
-        self.rebuild_filter();
+        if self.is_searching() {
+            sort_entries(&mut self.search_results, self.sort_col, self.sort_dir);
+            self.filtered_indices = (0..self.search_results.len()).collect();
+        } else {
+            sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
+            self.filtered_indices = (0..self.all_entries.len()).collect();
+        }
     }
 
     fn poll_workers(&mut self, ctx: &egui::Context) {
@@ -266,6 +314,25 @@ impl FastExplorerApp {
                 self.error_msg = resp.error;
                 self.all_entries = resp.entries;
                 sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
+                if !self.is_searching() {
+                    self.filtered_indices = (0..self.all_entries.len()).collect();
+                }
+            }
+        }
+
+        while let Ok(resp) = self.search_rx.try_recv() {
+            if resp.seq == self.search_seq && self.is_searching() {
+                self.search_results = resp.entries;
+                self.search_total_matches = resp.total_matches;
+                self.filtered_indices = (0..self.search_results.len()).collect();
+            }
+        }
+
+        // If user is searching while background indexing is still running, refresh results as index grows
+        if self.is_searching() && self.index_stats.indexing.load(Ordering::Relaxed) {
+            let cur_count = self.index_stats.count.load(Ordering::Relaxed);
+            if cur_count > self.last_indexed_count_for_search + 2000 {
+                self.last_indexed_count_for_search = cur_count;
                 self.rebuild_filter();
             }
         }
@@ -313,14 +380,14 @@ impl FastExplorerApp {
         if self.filtered_indices.is_empty() {
             return;
         }
-        let cur_pos = self
-            .selected_path
-            .as_ref()
-            .and_then(|sel| {
+        let cur_pos = {
+            let entries = self.active_entries();
+            self.selected_path.as_ref().and_then(|sel| {
                 self.filtered_indices
                     .iter()
-                    .position(|&idx| &self.all_entries[idx].path == sel)
-            });
+                    .position(|&idx| entries.get(idx).map(|e| &e.path == sel).unwrap_or(false))
+            })
+        };
         let next_pos = match cur_pos {
             Some(p) => {
                 let n = p as isize + delta;
@@ -329,7 +396,9 @@ impl FastExplorerApp {
             None => 0,
         };
         let entry_idx = self.filtered_indices[next_pos];
-        self.selected_path = Some(self.all_entries[entry_idx].path.clone());
+        if let Some(entry) = self.active_entries().get(entry_idx) {
+            self.selected_path = Some(entry.path.clone());
+        }
     }
 
     fn get_or_load_text_preview(&mut self, path: &Path) -> Option<String> {
@@ -543,7 +612,7 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 555.0).max(120.0);
+                    let avail = (ui.available_width() - 615.0).max(110.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -562,7 +631,7 @@ impl FastExplorerApp {
                         }
                     }
 
-                    // Search filter
+                    // Search filter + scope toggle (Current Folder vs All Drives)
                     let search_resp = ui.add_sized(
                         [140.0, 24.0],
                         egui::TextEdit::singleline(&mut self.search_query)
@@ -574,6 +643,17 @@ impl FastExplorerApp {
                     }
                     if search_resp.changed() {
                         self.rebuild_filter();
+                    }
+                    let scope_label = if self.search_all_drives { "🌐 All" } else { "📁 Sub" };
+                    if ui
+                        .selectable_label(self.search_all_drives, scope_label)
+                        .on_hover_text("Toggle search scope: Current folder + subfolders vs All Drives")
+                        .clicked()
+                    {
+                        self.search_all_drives = !self.search_all_drives;
+                        if self.is_searching() {
+                            self.rebuild_filter();
+                        }
                     }
 
                     // View mode toggles
@@ -774,8 +854,12 @@ impl FastExplorerApp {
                     .max(min_name_w);
 
                 for row_idx in row_range {
-                    let entry_idx = self.filtered_indices[row_idx];
-                    let entry = self.all_entries[entry_idx].clone();
+                    let Some(&entry_idx) = self.filtered_indices.get(row_idx) else {
+                        continue;
+                    };
+                    let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
+                        continue;
+                    };
                     let is_selected = self.selected_path.as_ref() == Some(&entry.path);
                     let is_renaming = self.renaming_path.as_ref() == Some(&entry.path);
 
@@ -952,7 +1036,12 @@ impl FastExplorerApp {
                             if idx >= total_items {
                                 break;
                             }
-                            let entry = self.all_entries[self.filtered_indices[idx]].clone();
+                            let Some(&entry_idx) = self.filtered_indices.get(idx) else {
+                                break;
+                            };
+                            let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
+                                break;
+                            };
                             let is_selected = self.selected_path.as_ref() == Some(&entry.path);
                             let tex_id = self.get_or_request_icon(&entry, icon_kind).map(|t| t.id());
 
@@ -1057,7 +1146,12 @@ impl FastExplorerApp {
                             if idx >= total_items {
                                 break;
                             }
-                            let entry = self.all_entries[self.filtered_indices[idx]].clone();
+                            let Some(&entry_idx) = self.filtered_indices.get(idx) else {
+                                break;
+                            };
+                            let Some(entry) = self.active_entries().get(entry_idx).cloned() else {
+                                break;
+                            };
                             let is_selected = self.selected_path.as_ref() == Some(&entry.path);
                             let tex_id = self
                                 .get_or_request_icon(&entry, IconKind::LargeIcon)
@@ -1169,6 +1263,12 @@ impl FastExplorerApp {
                 self.selected_path = Some(p);
                 self.show_quick_look = true;
             }
+            ContextAction::OpenFolder(p) => {
+                if let Some(parent) = p.parent() {
+                    self.load_dir(parent.to_path_buf(), true);
+                    self.selected_path = Some(p);
+                }
+            }
             ContextAction::OpenInExplorer(p) => {
                 open_in_windows_explorer(&p);
             }
@@ -1212,7 +1312,7 @@ impl FastExplorerApp {
                     });
                     return;
                 };
-                let Some(entry) = self.all_entries.iter().find(|e| e.path == sel).cloned() else {
+                let Some(entry) = self.active_entries().iter().find(|e| e.path == sel).cloned() else {
                     return;
                 };
 
@@ -1315,7 +1415,7 @@ impl FastExplorerApp {
             self.show_quick_look = false;
             return;
         };
-        let Some(entry) = self.all_entries.iter().find(|e| e.path == sel).cloned() else {
+        let Some(entry) = self.active_entries().iter().find(|e| e.path == sel).cloned() else {
             self.show_quick_look = false;
             return;
         };
@@ -1432,20 +1532,35 @@ impl FastExplorerApp {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let count = self.filtered_indices.len();
-                    ui.label(
-                        RichText::new(format!("{count} items"))
-                            .size(12.0)
-                            .color(Color32::from_rgb(180, 180, 180)),
-                    );
+                    if self.is_searching() {
+                        let msg = if self.search_total_matches > count {
+                            format!("{count} shown (of {} matches)", self.search_total_matches)
+                        } else {
+                            format!("{count} matches")
+                        };
+                        ui.label(
+                            RichText::new(msg)
+                                .size(12.0)
+                                .color(Color32::from_rgb(180, 180, 180)),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{count} items"))
+                                .size(12.0)
+                                .color(Color32::from_rgb(180, 180, 180)),
+                        );
+                    }
                     if self.loading {
                         ui.separator();
                         ui.spinner();
                         ui.label(RichText::new("Loading...").size(12.0));
                     }
                     if let Some(sel) = &self.selected_path {
-                        if let Some(entry) = self.all_entries.iter().find(|e| &e.path == sel) {
+                        if let Some(entry) = self.active_entries().iter().find(|e| &e.path == sel) {
                             ui.separator();
-                            let info = if entry.is_dir {
+                            let info = if self.is_searching() {
+                                entry.path.display().to_string()
+                            } else if entry.is_dir {
                                 entry.name.clone()
                             } else {
                                 format!("{} ({})", entry.name, format_size(entry.size))
@@ -1453,6 +1568,21 @@ impl FastExplorerApp {
                             ui.label(RichText::new(info).size(12.0).color(Color32::from_rgb(200, 200, 200)));
                         }
                     }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let idx_count = self.index_stats.count.load(Ordering::Relaxed);
+                        let is_indexing = self.index_stats.indexing.load(Ordering::Relaxed);
+                        let status = if is_indexing {
+                            format!("Indexing: {idx_count} items...")
+                        } else {
+                            format!("Indexed: {idx_count} items")
+                        };
+                        ui.label(
+                            RichText::new(status)
+                                .size(11.5)
+                                .color(Color32::from_rgb(142, 142, 147)),
+                        );
+                    });
                 });
             });
     }
@@ -1606,6 +1736,7 @@ fn draw_cell_text(
 
 enum ContextAction {
     Open(PathBuf, bool),
+    OpenFolder(PathBuf),
     Preview(PathBuf),
     OpenInExplorer(PathBuf),
     CopyPath(PathBuf),
@@ -1621,6 +1752,10 @@ fn show_item_context_menu(ui: &mut egui::Ui, entry: &FileEntry) -> Option<Contex
     }
     if ui.button("Preview with Peek (Space)").clicked() {
         act = Some(ContextAction::Preview(entry.path.clone()));
+        ui.close_menu();
+    }
+    if ui.button("Open containing folder").clicked() {
+        act = Some(ContextAction::OpenFolder(entry.path.clone()));
         ui.close_menu();
     }
     if ui.button("Open in Windows Explorer").clicked() {
