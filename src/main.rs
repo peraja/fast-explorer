@@ -23,7 +23,7 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     get_drives, get_known_folders, move_to_recycle_bin, open_in_windows_explorer, open_with_shell,
-    preview_with_peek, SidebarPlace,
+    preview_with_peek, start_os_file_drag, transfer_item_with_shell, SidebarPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,6 +101,10 @@ struct FastExplorerApp {
     renaming_path: Option<PathBuf>,
     rename_buf: String,
     focus_rename: bool,
+
+    // Drag & drop state
+    dragging_path: Option<PathBuf>,
+    drop_target_dir: Option<PathBuf>,
 
     // Channels
     dir_tx: Sender<LoadDirReq>,
@@ -181,6 +185,9 @@ impl FastExplorerApp {
             renaming_path: None,
             rename_buf: String::new(),
             focus_rename: false,
+
+            dragging_path: None,
+            drop_target_dir: None,
 
             dir_tx,
             dir_rx,
@@ -839,7 +846,17 @@ impl FastExplorerApp {
                     for place in &self.pinned_places {
                         let selected = self.current_path == place.path;
                         let tex_id = self.get_sidebar_icon(&place.path).map(|t| t.id());
-                        if sidebar_row(ui, &place.label, tex_id, selected) {
+                        let (clicked, hovered) = sidebar_row(
+                            ui,
+                            &place.label,
+                            tex_id,
+                            selected,
+                            self.dragging_path.is_some(),
+                        );
+                        if hovered && self.dragging_path.as_ref() != Some(&place.path) {
+                            self.drop_target_dir = Some(place.path.clone());
+                        }
+                        if clicked {
                             nav_target = Some(place.path.clone());
                         }
                     }
@@ -856,7 +873,17 @@ impl FastExplorerApp {
                     for drive in &self.drives {
                         let selected = self.current_path == drive.path;
                         let tex_id = self.get_sidebar_icon(&drive.path).map(|t| t.id());
-                        if sidebar_row(ui, &drive.label, tex_id, selected) {
+                        let (clicked, hovered) = sidebar_row(
+                            ui,
+                            &drive.label,
+                            tex_id,
+                            selected,
+                            self.dragging_path.is_some(),
+                        );
+                        if hovered && self.dragging_path.as_ref() != Some(&drive.path) {
+                            self.drop_target_dir = Some(drive.path.clone());
+                        }
+                        if clicked {
                             nav_target = Some(drive.path.clone());
                         }
                     }
@@ -1038,11 +1065,29 @@ impl FastExplorerApp {
 
                     let (rect, resp) = ui.allocate_exact_size(
                         Vec2::new(row_avail_w, row_height),
-                        Sense::click(),
+                        Sense::click_and_drag(),
                     );
+                    let is_drop_target = self.dragging_path.is_some()
+                        && entry.is_dir
+                        && resp.hovered()
+                        && self.dragging_path.as_ref() != Some(&entry.path);
+                    if is_drop_target {
+                        self.drop_target_dir = Some(entry.path.clone());
+                    }
+                    if resp.drag_started() {
+                        self.selected_path = Some(entry.path.clone());
+                        self.dragging_path = Some(entry.path.clone());
+                    }
 
                     // macOS Finder alternating zebra rows + blue selection
-                    if is_selected {
+                    if is_drop_target {
+                        ui.painter().rect(
+                            rect,
+                            Rounding::same(5.0),
+                            Color32::from_rgba_unmultiplied(10, 132, 255, 60),
+                            Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
+                        );
+                    } else if is_selected {
                         ui.painter().rect_filled(
                             rect,
                             Rounding::same(5.0),
@@ -1224,10 +1269,28 @@ impl FastExplorerApp {
 
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(tile_w - 6.0, tile_h - 6.0),
-                                Sense::click(),
+                                Sense::click_and_drag(),
                             );
+                            let is_drop_target = self.dragging_path.is_some()
+                                && entry.is_dir
+                                && resp.hovered()
+                                && self.dragging_path.as_ref() != Some(&entry.path);
+                            if is_drop_target {
+                                self.drop_target_dir = Some(entry.path.clone());
+                            }
+                            if resp.drag_started() {
+                                self.selected_path = Some(entry.path.clone());
+                                self.dragging_path = Some(entry.path.clone());
+                            }
 
-                            if is_selected {
+                            if is_drop_target {
+                                ui.painter().rect(
+                                    rect,
+                                    Rounding::same(6.0),
+                                    Color32::from_rgba_unmultiplied(10, 132, 255, 60),
+                                    Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
+                                );
+                            } else if is_selected {
                                 ui.painter().rect(
                                     rect,
                                     Rounding::same(6.0),
@@ -1336,10 +1399,28 @@ impl FastExplorerApp {
 
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(tile_w - 8.0, tile_h - 6.0),
-                                Sense::click(),
+                                Sense::click_and_drag(),
                             );
+                            let is_drop_target = self.dragging_path.is_some()
+                                && entry.is_dir
+                                && resp.hovered()
+                                && self.dragging_path.as_ref() != Some(&entry.path);
+                            if is_drop_target {
+                                self.drop_target_dir = Some(entry.path.clone());
+                            }
+                            if resp.drag_started() {
+                                self.selected_path = Some(entry.path.clone());
+                                self.dragging_path = Some(entry.path.clone());
+                            }
 
-                            if is_selected {
+                            if is_drop_target {
+                                ui.painter().rect(
+                                    rect,
+                                    Rounding::same(6.0),
+                                    Color32::from_rgba_unmultiplied(10, 132, 255, 60),
+                                    Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
+                                );
+                            } else if is_selected {
                                 ui.painter().rect(
                                     rect,
                                     Rounding::same(6.0),
@@ -1778,13 +1859,22 @@ fn sidebar_row(
     label: &str,
     tex_id: Option<egui::TextureId>,
     selected: bool,
-) -> bool {
+    is_dragging: bool,
+) -> (bool, bool) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
-    if selected {
+    let hovered = resp.hovered();
+    if is_dragging && hovered {
+        ui.painter().rect(
+            rect,
+            Rounding::same(6.0),
+            Color32::from_rgba_unmultiplied(10, 132, 255, 60),
+            Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
+        );
+    } else if selected {
         ui.painter()
             .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(58, 58, 62));
-    } else if resp.hovered() {
+    } else if hovered {
         ui.painter()
             .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(48, 48, 52));
     }
@@ -1814,7 +1904,7 @@ fn sidebar_row(
         .truncate()
         .selectable(false),
     );
-    resp.clicked()
+    (resp.clicked(), hovered)
 }
 
 fn header_cell(
@@ -2017,6 +2107,7 @@ fn show_item_context_menu(ui: &mut egui::Ui, entry: &FileEntry) -> Option<Contex
 
 impl eframe::App for FastExplorerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drop_target_dir = None;
         self.poll_workers(ctx);
         self.handle_shortcuts(ctx);
         self.render_top_bar(ctx);
@@ -2025,6 +2116,120 @@ impl eframe::App for FastExplorerApp {
         self.render_status_bar(ctx);
         self.render_central_panel(ctx);
         self.render_quick_look(ctx);
+        self.handle_drag_and_drop(ctx);
+    }
+}
+
+impl FastExplorerApp {
+    fn handle_drag_and_drop(&mut self, ctx: &egui::Context) {
+        // 1. External files dropped from Windows Explorer / Desktop into Fast Explorer
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if !dropped.is_empty() {
+            let dst_dir = self
+                .drop_target_dir
+                .clone()
+                .unwrap_or_else(|| self.current_path.clone());
+            let is_move = ctx.input(|i| i.modifiers.shift);
+            let mut any_ok = false;
+            for f in dropped {
+                if let Some(src) = f.path {
+                    if transfer_item_with_shell(&src, &dst_dir, !is_move) {
+                        any_ok = true;
+                    }
+                }
+            }
+            if any_ok {
+                self.refresh();
+            }
+        }
+
+        // Visual indicator for external drag hover
+        let hovered_external = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        if hovered_external {
+            let dst_name = self
+                .drop_target_dir
+                .as_ref()
+                .unwrap_or(&self.current_path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.current_path.display().to_string());
+            let is_move = ctx.input(|i| i.modifiers.shift);
+            let msg = if is_move {
+                format!("Drop to move into {dst_name}")
+            } else {
+                format!("Drop to copy into {dst_name}")
+            };
+            if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                egui::Area::new(egui::Id::new("ext_drop_hint"))
+                    .fixed_pos(pos + Vec2::new(14.0, 14.0))
+                    .order(egui::Order::Tooltip)
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(10, 102, 204))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(msg).color(Color32::WHITE).size(12.0));
+                            });
+                    });
+            }
+        }
+
+        // 2. Internal drag & drop (move or Ctrl+copy onto folder / sidebar item)
+        //    OR hand off to native Windows OLE DoDragDrop when cursor leaves the window!
+        if let Some(src) = self.dragging_path.clone() {
+            let is_copy = ctx.input(|i| i.modifiers.ctrl);
+            if ctx.input(|i| i.pointer.any_released()) {
+                if let Some(dst) = self.drop_target_dir.clone() {
+                    if transfer_item_with_shell(&src, &dst, is_copy) {
+                        self.refresh();
+                    }
+                }
+                self.dragging_path = None;
+            } else if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
+                if !ctx.screen_rect().contains(pos) {
+                    self.dragging_path = None;
+                    if start_os_file_drag(&src) {
+                        self.refresh();
+                    }
+                    return;
+                }
+                let name = src
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let label = if let Some(dst) = &self.drop_target_dir {
+                    let dst_name = dst
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| dst.display().to_string());
+                    if is_copy {
+                        format!("Copy {name} -> {dst_name}")
+                    } else {
+                        format!("Move {name} -> {dst_name}")
+                    }
+                } else if is_copy {
+                    format!("Copy: {name}")
+                } else {
+                    format!("Move: {name}")
+                };
+                egui::Area::new(egui::Id::new("drag_ghost"))
+                    .fixed_pos(pos + Vec2::new(14.0, 14.0))
+                    .order(egui::Order::Tooltip)
+                    .interactable(false)
+                    .show(ctx, |ui| {
+                        egui::Frame::none()
+                            .fill(Color32::from_rgb(42, 42, 46))
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(10.0, 5.0))
+                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(10, 132, 255)))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(label).color(Color32::WHITE).size(12.0));
+                            });
+                    });
+            }
+        }
     }
 }
 
