@@ -1,6 +1,8 @@
+![Fast Explorer Banner](assets/banner.png)
+
 # Fast Explorer
 
-[English](#features) | [Bahasa Indonesia](#panduan-bahasa-indonesia)
+[English](#features) | [Bahasa Indonesia](#panduan-bahasa-indonesia) | [Download Portable (.exe)](https://github.com/peraja/fast-explorer/releases)
 
 A lightweight, GPU-accelerated file explorer for Windows written in Rust (`eframe`/`egui` + Windows Shell API), featuring a macOS Finder-inspired dark interface, native Windows icons & thumbnails, built-in Quick Look, and Everything-style background search indexing.
 
