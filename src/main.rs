@@ -72,6 +72,7 @@ struct FastExplorerApp {
     history_idx: usize,
 
     pinned_places: Vec<SidebarPlace>,
+    custom_pins: Vec<PathBuf>,
     drives: Vec<SidebarPlace>,
 
     all_entries: Vec<FileEntry>,
@@ -166,6 +167,7 @@ impl FastExplorerApp {
         let has_notepad_pp = find_notepad_pp().is_some();
 
         let pinned_places = get_known_folders();
+        let custom_pins = load_custom_pins();
         let drives = get_drives();
 
         let mut app = Self {
@@ -179,6 +181,7 @@ impl FastExplorerApp {
             history_idx: 0,
 
             pinned_places,
+            custom_pins,
             drives,
 
             all_entries: Vec::new(),
@@ -243,12 +246,18 @@ impl FastExplorerApp {
         };
 
         // Pre-request sidebar icons
-        for place in app.pinned_places.iter().chain(app.drives.iter()) {
-            let key = format!("dir:{}", place.path.display());
+        for path in app
+            .pinned_places
+            .iter()
+            .map(|p| &p.path)
+            .chain(app.custom_pins.iter())
+            .chain(app.drives.iter().map(|d| &d.path))
+        {
+            let key = format!("dir:{}", path.display());
             if app.requested_icons.insert(key.clone()) {
                 let _ = app.icon_tx.send(IconReq {
                     key,
-                    path: place.path.clone(),
+                    path: path.clone(),
                     want_thumb: false,
                     large: false,
                     thumb_size: 0,
@@ -1092,6 +1101,30 @@ impl FastExplorerApp {
             });
     }
 
+    fn is_custom_pinned(&self, path: &Path) -> bool {
+        self.custom_pins.iter().any(|p| p == path)
+    }
+
+    fn toggle_pin_quick_access(&mut self, path: PathBuf) {
+        if let Some(pos) = self.custom_pins.iter().position(|p| p == &path) {
+            self.custom_pins.remove(pos);
+        } else if path.is_dir() {
+            let key = format!("dir:{}", path.display());
+            if self.requested_icons.insert(key.clone()) {
+                let _ = self.icon_tx.send(IconReq {
+                    key,
+                    path: path.clone(),
+                    want_thumb: false,
+                    large: false,
+                    thumb_size: 0,
+                    use_file_attrs: false,
+                });
+            }
+            self.custom_pins.push(path);
+        }
+        save_custom_pins(&self.custom_pins);
+    }
+
     fn render_sidebar(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("sidebar")
             .default_width(210.0)
@@ -1105,9 +1138,10 @@ impl FastExplorerApp {
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut nav_target: Option<PathBuf> = None;
+                    let mut unpin_target: Option<PathBuf> = None;
 
                     ui.label(
-                        RichText::new("Favorites")
+                        RichText::new("Quick access")
                             .size(11.5)
                             .strong()
                             .color(Color32::from_rgb(142, 142, 147)),
@@ -1117,7 +1151,7 @@ impl FastExplorerApp {
                     for place in &self.pinned_places {
                         let selected = self.current_path == place.path;
                         let tex_id = self.get_sidebar_icon(&place.path).map(|t| t.id());
-                        let (clicked, hovered) = sidebar_row(
+                        let (clicked, hovered, _resp) = sidebar_row(
                             ui,
                             &place.label,
                             tex_id,
@@ -1132,6 +1166,34 @@ impl FastExplorerApp {
                         }
                     }
 
+                    for pin_path in &self.custom_pins {
+                        let selected = self.current_path == *pin_path;
+                        let tex_id = self.get_sidebar_icon(pin_path).map(|t| t.id());
+                        let label = pin_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| pin_path.display().to_string());
+                        let (clicked, hovered, resp) = sidebar_row(
+                            ui,
+                            &label,
+                            tex_id,
+                            selected,
+                            !self.dragging_paths.is_empty(),
+                        );
+                        if hovered && !self.dragging_paths.contains(pin_path) {
+                            self.drop_target_dir = Some(pin_path.clone());
+                        }
+                        if clicked {
+                            nav_target = Some(pin_path.clone());
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Unpin from Quick access").clicked() {
+                                unpin_target = Some(pin_path.clone());
+                                ui.close_menu();
+                            }
+                        });
+                    }
+
                     ui.add_space(10.0);
                     ui.label(
                         RichText::new("Locations")
@@ -1144,7 +1206,7 @@ impl FastExplorerApp {
                     for drive in &self.drives {
                         let selected = self.current_path == drive.path;
                         let tex_id = self.get_sidebar_icon(&drive.path).map(|t| t.id());
-                        let (clicked, hovered) = sidebar_row(
+                        let (clicked, hovered, _resp) = sidebar_row(
                             ui,
                             &drive.label,
                             tex_id,
@@ -1159,6 +1221,9 @@ impl FastExplorerApp {
                         }
                     }
 
+                    if let Some(target) = unpin_target {
+                        self.toggle_pin_quick_access(target);
+                    }
                     if let Some(target) = nav_target {
                         self.load_dir(target, true);
                     }
@@ -1545,12 +1610,17 @@ impl FastExplorerApp {
                     }
 
                     resp.context_menu(|ui| {
+                        let is_pinned = entry.is_dir && self.is_custom_pinned(&entry.path);
+                        let is_builtin_pin =
+                            entry.is_dir && self.pinned_places.iter().any(|p| p.path == entry.path);
                         if let Some(act) = show_item_context_menu(
                             ui,
                             &entry,
                             self.has_notepad_pp,
                             !self.clipboard_paths.is_empty(),
                             self.is_searching(),
+                            is_pinned,
+                            is_builtin_pin,
                         ) {
                             context_action = Some(act);
                         }
@@ -1720,12 +1790,17 @@ impl FastExplorerApp {
                                 }
                             }
                             resp.context_menu(|ui| {
+                                let is_pinned = entry.is_dir && self.is_custom_pinned(&entry.path);
+                                let is_builtin_pin = entry.is_dir
+                                    && self.pinned_places.iter().any(|p| p.path == entry.path);
                                 if let Some(act) = show_item_context_menu(
                                     ui,
                                     &entry,
                                     self.has_notepad_pp,
                                     !self.clipboard_paths.is_empty(),
                                     self.is_searching(),
+                                    is_pinned,
+                                    is_builtin_pin,
                                 ) {
                                     context_action = Some(act);
                                 }
@@ -1904,12 +1979,17 @@ impl FastExplorerApp {
                                 }
                             }
                             resp.context_menu(|ui| {
+                                let is_pinned = entry.is_dir && self.is_custom_pinned(&entry.path);
+                                let is_builtin_pin = entry.is_dir
+                                    && self.pinned_places.iter().any(|p| p.path == entry.path);
                                 if let Some(act) = show_item_context_menu(
                                     ui,
                                     &entry,
                                     self.has_notepad_pp,
                                     !self.clipboard_paths.is_empty(),
                                     self.is_searching(),
+                                    is_pinned,
+                                    is_builtin_pin,
                                 ) {
                                     context_action = Some(act);
                                 }
@@ -1954,6 +2034,9 @@ impl FastExplorerApp {
             }
             ContextAction::OpenTerminal(p) => {
                 open_in_terminal(&p);
+            }
+            ContextAction::TogglePin(p) => {
+                self.toggle_pin_quick_access(p);
             }
             ContextAction::Extract(p, into_subfolder) => {
                 let tx = self.bg_refresh_tx.clone();
@@ -2371,7 +2454,7 @@ fn sidebar_row(
     tex_id: Option<egui::TextureId>,
     selected: bool,
     is_dragging: bool,
-) -> (bool, bool) {
+) -> (bool, bool, egui::Response) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
     let hovered = resp.hovered();
@@ -2415,7 +2498,7 @@ fn sidebar_row(
         .truncate()
         .selectable(false),
     );
-    (resp.clicked(), hovered)
+    (resp.clicked(), hovered, resp)
 }
 
 fn header_cell(
@@ -2647,6 +2730,7 @@ enum ContextAction {
     SetBackground(PathBuf),
     EditNotepadPP(PathBuf),
     OpenTerminal(PathBuf),
+    TogglePin(PathBuf),
     Extract(PathBuf, bool),
     CompressZip(PathBuf),
     Cut(PathBuf),
@@ -2665,6 +2749,8 @@ fn show_item_context_menu(
     has_notepad_pp: bool,
     can_paste: bool,
     is_searching: bool,
+    is_pinned: bool,
+    is_builtin_pin: bool,
 ) -> Option<ContextAction> {
     let mut act = None;
     if ui.button("Open").clicked() {
@@ -2696,6 +2782,17 @@ fn show_item_context_menu(
     if entry.is_dir && ui.button("Open in Terminal").clicked() {
         act = Some(ContextAction::OpenTerminal(entry.path.clone()));
         ui.close_menu();
+    }
+    if entry.is_dir && !is_builtin_pin {
+        let pin_label = if is_pinned {
+            "Unpin from Quick access"
+        } else {
+            "Pin to Quick access"
+        };
+        if ui.button(pin_label).clicked() {
+            act = Some(ContextAction::TogglePin(entry.path.clone()));
+            ui.close_menu();
+        }
     }
     if !entry.is_dir && is_archive_path(&entry.path) {
         if ui.button("Extract Here").clicked() {
@@ -2950,6 +3047,39 @@ impl FastExplorerApp {
             }
         }
     }
+}
+
+fn pins_config_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("FastExplorer").join("pinned.txt"))
+}
+
+fn load_custom_pins() -> Vec<PathBuf> {
+    let Some(cfg) = pins_config_path() else {
+        return Vec::new();
+    };
+    let Ok(content) = std::fs::read_to_string(cfg) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .map(|l| PathBuf::from(l.trim()))
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .collect()
+}
+
+fn save_custom_pins(pins: &[PathBuf]) {
+    let Some(cfg) = pins_config_path() else {
+        return;
+    };
+    if let Some(parent) = cfg.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body: String = pins
+        .iter()
+        .map(|p| format!("{}\n", p.display()))
+        .collect();
+    let _ = std::fs::write(cfg, body);
 }
 
 fn main() -> eframe::Result<()> {
