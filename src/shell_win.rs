@@ -386,21 +386,73 @@ pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool
     if srcs.is_empty() {
         return false;
     }
-    let mut wide_from: Vec<u16> = Vec::new();
-    let mut count = 0usize;
+
+    // Handle same-folder copies individually with "- Copy" naming to avoid SHFileOperationW DE_SAMEFILE (0x71)
+    let mut external_srcs: Vec<PathBuf> = Vec::new();
+    let mut any_ok = false;
+
     for src in srcs {
         let Some(file_name) = src.file_name() else {
             continue;
         };
-        if !is_copy && src == &dst_dir.join(file_name) {
-            continue;
+        if src.parent() == Some(dst_dir) {
+            if !is_copy {
+                continue;
+            }
+            let stem = src
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Copy");
+            let ext = src
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_default();
+            let mut candidate = dst_dir.join(format!("{stem} - Copy{ext}"));
+            let mut idx = 2;
+            while candidate.exists() {
+                candidate = dst_dir.join(format!("{stem} - Copy ({idx}){ext}"));
+                idx += 1;
+            }
+            if src.is_file() {
+                if std::fs::copy(src, &candidate).is_ok() {
+                    any_ok = true;
+                }
+            } else {
+                let mut wf: Vec<u16> = src.as_os_str().encode_wide().collect();
+                wf.push(0);
+                wf.push(0);
+                let mut wt: Vec<u16> = candidate.as_os_str().encode_wide().collect();
+                wt.push(0);
+                wt.push(0);
+                let mut op = SHFILEOPSTRUCTW {
+                    hwnd: HWND::default(),
+                    wFunc: FO_COPY,
+                    pFrom: PCWSTR(wf.as_ptr()),
+                    pTo: PCWSTR(wt.as_ptr()),
+                    fFlags: FOF_ALLOWUNDO.0 as u16,
+                    fAnyOperationsAborted: false.into(),
+                    hNameMappings: std::ptr::null_mut(),
+                    lpszProgressTitle: PCWSTR::null(),
+                };
+                if unsafe { SHFileOperationW(&mut op) } == 0 && !op.fAnyOperationsAborted.as_bool() {
+                    any_ok = true;
+                }
+            }
+        } else {
+            let _ = file_name;
+            external_srcs.push(src.clone());
         }
+    }
+
+    if external_srcs.is_empty() {
+        return any_ok;
+    }
+
+    let mut wide_from: Vec<u16> = Vec::new();
+    for src in &external_srcs {
         wide_from.extend(src.as_os_str().encode_wide());
         wide_from.push(0);
-        count += 1;
-    }
-    if count == 0 {
-        return false;
     }
     wide_from.push(0);
 
@@ -426,7 +478,7 @@ pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool
     };
 
     let res = unsafe { SHFileOperationW(&mut op) };
-    res == 0 && !op.fAnyOperationsAborted.as_bool()
+    any_ok || (res == 0 && !op.fAnyOperationsAborted.as_bool())
 }
 
 /// Initiate a native Windows Shell drag-and-drop for one or more files so they can be

@@ -1480,7 +1480,11 @@ impl FastExplorerApp {
                         .interact_pointer_pos()
                         .map(|p| p.x <= name_hit_right)
                         .unwrap_or(true);
-                    if resp.hovered() && (drag_in_name_col || is_selected) {
+                    if resp.hovered()
+                        && (drag_in_name_col
+                            || is_selected
+                            || ui.input(|i| i.pointer.secondary_down()))
+                    {
                         self.marquee_any_item_hovered = true;
                     }
                     let is_drop_target = !self.dragging_paths.is_empty()
@@ -3113,6 +3117,62 @@ impl FastExplorerApp {
                         ctx.request_repaint();
                     }
                 }
+            }
+        }
+
+        // Empty-space background context menu (Paste, New folder, Refresh, Terminal, etc.)
+        let bg_id = ui.make_persistent_id(format!("{scroll_id_salt}_bg_ctx"));
+        let bg_open = ui.memory(|m| m.is_popup_open(bg_id));
+        if (!self.marquee_any_item_hovered && self.dragging_paths.is_empty()) || bg_open {
+            let bg_resp = ui.interact(view_rect, bg_id, Sense::click());
+            let mut do_paste = false;
+            let mut do_new_folder = false;
+            let mut do_refresh = false;
+            let mut do_terminal = false;
+            let mut do_explorer = false;
+            let mut do_props = false;
+            let can_paste = !self.clipboard_paths.is_empty() || get_clipboard_files().is_some();
+
+            bg_resp.context_menu(|ui| {
+                if can_paste && ui.button("Paste (Ctrl+V)").clicked() {
+                    do_paste = true;
+                    ui.close_menu();
+                }
+                if ui.button("New folder (Ctrl+Shift+N)").clicked() {
+                    do_new_folder = true;
+                    ui.close_menu();
+                }
+                if ui.button("Refresh (F5)").clicked() {
+                    do_refresh = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("Open in Terminal").clicked() {
+                    do_terminal = true;
+                    ui.close_menu();
+                }
+                if ui.button("Open in Windows Explorer").clicked() {
+                    do_explorer = true;
+                    ui.close_menu();
+                }
+                if ui.button("Properties").clicked() {
+                    do_props = true;
+                    ui.close_menu();
+                }
+            });
+
+            if do_paste {
+                self.paste_clipboard();
+            } else if do_new_folder {
+                self.create_new_folder();
+            } else if do_refresh {
+                self.refresh();
+            } else if do_terminal {
+                open_in_terminal(&self.current_path);
+            } else if do_explorer {
+                open_in_windows_explorer(&self.current_path);
+            } else if do_props {
+                show_properties_dialog(&self.current_path);
             }
         }
     }
