@@ -23,11 +23,11 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    compress_to_zip, extract_archive, find_notepad_pp, get_drives, get_known_folders,
-    is_archive_path, is_image_path, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
-    open_in_windows_explorer, open_with_dialog, open_with_shell, preview_with_peek,
-    set_desktop_background, show_properties_dialog, start_os_files_drag, transfer_items_with_shell,
-    SidebarPlace,
+    compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files, get_drives,
+    get_known_folders, is_archive_path, is_image_path, move_many_to_recycle_bin,
+    open_in_notepad_pp, open_in_terminal, open_in_windows_explorer, open_with_dialog,
+    open_with_shell, preview_with_peek, set_clipboard_files, set_desktop_background,
+    show_properties_dialog, start_os_files_drag, transfer_items_with_shell, SidebarPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -801,12 +801,16 @@ impl FastExplorerApp {
     }
 
     fn paste_clipboard(&mut self) {
-        if self.clipboard_paths.is_empty() {
+        let (paths, is_cut) = if let Some((sys_paths, sys_cut)) = get_clipboard_files() {
+            (sys_paths, sys_cut)
+        } else if !self.clipboard_paths.is_empty() {
+            (self.clipboard_paths.clone(), self.clipboard_cut)
+        } else {
             return;
-        }
-        let is_copy = !self.clipboard_cut;
-        if transfer_items_with_shell(&self.clipboard_paths, &self.current_path, is_copy) {
-            if self.clipboard_cut {
+        };
+
+        if transfer_items_with_shell(&paths, &self.current_path, !is_cut) {
+            if is_cut {
                 self.clipboard_paths.clear();
                 self.clipboard_cut = false;
             }
@@ -882,25 +886,46 @@ impl FastExplorerApp {
         if input.modifiers == (Modifiers::CTRL | Modifiers::SHIFT) && input.key_pressed(Key::N) {
             self.create_new_folder();
         }
+        let mut do_copy = false;
+        let mut do_cut = false;
+        let mut do_paste = false;
+        if !ctx.wants_keyboard_input() {
+            for ev in &input.events {
+                match ev {
+                    egui::Event::Copy => do_copy = true,
+                    egui::Event::Cut => do_cut = true,
+                    egui::Event::Paste(_) => do_paste = true,
+                    _ => {}
+                }
+            }
+        }
         if input.modifiers == (Modifiers::CTRL | Modifiers::SHIFT) && input.key_pressed(Key::C) {
             if let Some(sel) = &self.selected_path {
                 ctx.copy_text(sel.display().to_string());
             }
-        } else if input.modifiers.ctrl && input.key_pressed(Key::C) && !ctx.wants_keyboard_input() {
+        } else if (do_copy || (input.modifiers.ctrl && input.key_pressed(Key::C)))
+            && !ctx.wants_keyboard_input()
+        {
             let paths = self.current_target_paths();
             if !paths.is_empty() {
+                set_clipboard_files(&paths, false);
                 self.clipboard_paths = paths;
                 self.clipboard_cut = false;
             }
         }
-        if input.modifiers.ctrl && input.key_pressed(Key::X) && !ctx.wants_keyboard_input() {
+        if (do_cut || (input.modifiers.ctrl && input.key_pressed(Key::X)))
+            && !ctx.wants_keyboard_input()
+        {
             let paths = self.current_target_paths();
             if !paths.is_empty() {
+                set_clipboard_files(&paths, true);
                 self.clipboard_paths = paths;
                 self.clipboard_cut = true;
             }
         }
-        if input.modifiers.ctrl && input.key_pressed(Key::V) && !ctx.wants_keyboard_input() {
+        if (do_paste || (input.modifiers.ctrl && input.key_pressed(Key::V)))
+            && !ctx.wants_keyboard_input()
+        {
             self.paste_clipboard();
         }
         if input.modifiers.alt && input.key_pressed(Key::Enter) && self.renaming_path.is_none() {
@@ -2085,19 +2110,23 @@ impl FastExplorerApp {
                 }
             }
             ContextAction::Cut(p) => {
-                self.clipboard_paths = if self.selected_paths.contains(&p) && !self.selected_paths.is_empty() {
+                let paths = if self.selected_paths.contains(&p) && !self.selected_paths.is_empty() {
                     self.selected_paths.iter().cloned().collect()
                 } else {
                     vec![p]
                 };
+                set_clipboard_files(&paths, true);
+                self.clipboard_paths = paths;
                 self.clipboard_cut = true;
             }
             ContextAction::Copy(p) => {
-                self.clipboard_paths = if self.selected_paths.contains(&p) && !self.selected_paths.is_empty() {
+                let paths = if self.selected_paths.contains(&p) && !self.selected_paths.is_empty() {
                     self.selected_paths.iter().cloned().collect()
                 } else {
                     vec![p]
                 };
+                set_clipboard_files(&paths, false);
+                self.clipboard_paths = paths;
                 self.clipboard_cut = false;
             }
             ContextAction::Paste => {

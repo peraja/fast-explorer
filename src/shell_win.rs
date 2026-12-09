@@ -3,26 +3,32 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{HWND, MAX_PATH, SIZE};
+use windows::Win32::Foundation::{HANDLE, HWND, MAX_PATH, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Ole::{
-    OleInitialize, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+    OleInitialize, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music,
-    FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos, ILCreateFromPathW, ILFree,
-    IShellItemArray, IShellItemImageFactory, SHCreateItemFromParsingName,
-    SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW, SHGetFileInfoW,
-    SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION,
-    FO_COPY, FO_DELETE, FO_MOVE, KF_FLAG_DEFAULT, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW,
-    SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME,
-    SHGFI_USEFILEATTRIBUTES, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY,
+    BHID_DataObject, DragQueryFileW, DROPFILES, FOLDERID_Desktop, FOLDERID_Documents,
+    FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
+    ILCreateFromPathW, ILFree, IShellItemArray, IShellItemImageFactory,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW,
+    SHGetFileInfoW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_RENAMEONCOLLISION, FO_COPY, FO_DELETE, FO_MOVE, KF_FLAG_DEFAULT,
+    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
+    SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, SystemParametersInfoW, HICON, ICONINFO, SPIF_SENDCHANGE,
@@ -386,7 +392,7 @@ pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool
         let Some(file_name) = src.file_name() else {
             continue;
         };
-        if src == &dst_dir.join(file_name) {
+        if !is_copy && src == &dst_dir.join(file_name) {
             continue;
         }
         wide_from.extend(src.as_os_str().encode_wide());
@@ -402,12 +408,18 @@ pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool
     wide_to.push(0);
     wide_to.push(0);
 
+    let flags = if is_copy {
+        (FOF_ALLOWUNDO.0 | FOF_RENAMEONCOLLISION.0) as u16
+    } else {
+        FOF_ALLOWUNDO.0 as u16
+    };
+
     let mut op = SHFILEOPSTRUCTW {
         hwnd: HWND::default(),
         wFunc: if is_copy { FO_COPY } else { FO_MOVE },
         pFrom: PCWSTR(wide_from.as_ptr()),
         pTo: PCWSTR(wide_to.as_ptr()),
-        fFlags: FOF_ALLOWUNDO.0 as u16,
+        fFlags: flags,
         fAnyOperationsAborted: false.into(),
         hNameMappings: std::ptr::null_mut(),
         lpszProgressTitle: PCWSTR::null(),
@@ -676,6 +688,112 @@ pub fn set_desktop_background(path: &Path) -> bool {
             SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
         )
         .is_ok()
+    }
+}
+
+pub fn set_clipboard_files(paths: &[PathBuf], is_cut: bool) -> bool {
+    if paths.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = Vec::new();
+    for p in paths {
+        wide.extend(p.as_os_str().encode_wide());
+        wide.push(0);
+    }
+    wide.push(0);
+
+    let header_sz = std::mem::size_of::<DROPFILES>();
+    let total_bytes = header_sz + wide.len() * 2;
+
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total_bytes) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        let df = DROPFILES {
+            pFiles: header_sz as u32,
+            pt: POINT { x: 0, y: 0 },
+            fNC: false.into(),
+            fWide: true.into(),
+        };
+        std::ptr::copy_nonoverlapping(&df as *const DROPFILES as *const u8, ptr, header_sz);
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr.add(header_sz), wide.len() * 2);
+        let _ = GlobalUnlock(hmem);
+
+        let ok = SetClipboardData(CF_HDROP.0 as u32, HANDLE(hmem.0)).is_ok();
+
+        // Set Preferred DropEffect (1 = Copy, 2 = Move/Cut)
+        let fmt_name = to_wide_str("Preferred DropEffect");
+        let fmt = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
+        if fmt != 0 {
+            if let Ok(heff) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                let eptr = GlobalLock(heff) as *mut u32;
+                if !eptr.is_null() {
+                    *eptr = if is_cut { 2 } else { 1 };
+                    let _ = GlobalUnlock(heff);
+                    let _ = SetClipboardData(fmt, HANDLE(heff.0));
+                }
+            }
+        }
+
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
+    unsafe {
+        if OpenClipboard(HWND::default()).is_err() {
+            return None;
+        }
+        let Ok(handle) = GetClipboardData(CF_HDROP.0 as u32) else {
+            let _ = CloseClipboard();
+            return None;
+        };
+        let hdrop = HDROP(handle.0);
+        let count = DragQueryFileW(hdrop, u32::MAX, None);
+        let mut paths = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let len = DragQueryFileW(hdrop, i, None);
+            if len > 0 {
+                let mut buf = vec![0u16; (len + 1) as usize];
+                DragQueryFileW(hdrop, i, Some(&mut buf));
+                let s = String::from_utf16_lossy(&buf[..len as usize]);
+                if !s.is_empty() {
+                    paths.push(PathBuf::from(s));
+                }
+            }
+        }
+
+        let mut is_cut = false;
+        let fmt_name = to_wide_str("Preferred DropEffect");
+        let fmt = RegisterClipboardFormatW(PCWSTR(fmt_name.as_ptr()));
+        if fmt != 0 {
+            if let Ok(eff_h) = GetClipboardData(fmt) {
+                let ptr = GlobalLock(windows::Win32::Foundation::HGLOBAL(eff_h.0)) as *const u32;
+                if !ptr.is_null() {
+                    is_cut = (*ptr & 2) != 0;
+                    let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(eff_h.0));
+                }
+            }
+        }
+
+        let _ = CloseClipboard();
+        if paths.is_empty() {
+            None
+        } else {
+            Some((paths, is_cut))
+        }
     }
 }
 
