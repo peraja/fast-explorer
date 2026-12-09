@@ -1157,6 +1157,7 @@ impl FastExplorerApp {
                             tex_id,
                             selected,
                             !self.dragging_paths.is_empty(),
+                            false,
                         );
                         if hovered && !self.dragging_paths.contains(&place.path) {
                             self.drop_target_dir = Some(place.path.clone());
@@ -1179,6 +1180,7 @@ impl FastExplorerApp {
                             tex_id,
                             selected,
                             !self.dragging_paths.is_empty(),
+                            true,
                         );
                         if hovered && !self.dragging_paths.contains(pin_path) {
                             self.drop_target_dir = Some(pin_path.clone());
@@ -1212,6 +1214,7 @@ impl FastExplorerApp {
                             tex_id,
                             selected,
                             !self.dragging_paths.is_empty(),
+                            false,
                         );
                         if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
@@ -2454,6 +2457,7 @@ fn sidebar_row(
     tex_id: Option<egui::TextureId>,
     selected: bool,
     is_dragging: bool,
+    show_pin_badge: bool,
 ) -> (bool, bool, egui::Response) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
@@ -2472,12 +2476,17 @@ fn sidebar_row(
         ui.painter()
             .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(48, 48, 52));
     }
+    let text_right_pad = if show_pin_badge { 22.0 } else { 4.0 };
+    let content_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2((rect.right() - text_right_pad).max(rect.left() + 24.0), rect.bottom()),
+    );
     let mut row_ui = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(content_rect)
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    row_ui.set_clip_rect(ui.clip_rect().intersect(rect));
+    row_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
     row_ui.add_space(6.0);
     if let Some(id) = tex_id {
         row_ui.image((id, Vec2::splat(17.0)));
@@ -2498,6 +2507,37 @@ fn sidebar_row(
         .truncate()
         .selectable(false),
     );
+    if show_pin_badge {
+        // Draw crisp diagonal pushpin icon on the right (like Windows Explorer)
+        let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+        let cx = rect.right() - 12.0;
+        let cy = rect.center().y;
+        let pin_color = if selected {
+            Color32::from_rgb(210, 225, 245)
+        } else {
+            Color32::from_rgb(150, 154, 162)
+        };
+        // Pin head
+        p.line_segment(
+            [egui::pos2(cx - 1.0, cy - 4.0), egui::pos2(cx + 4.0, cy + 1.0)],
+            Stroke::new(2.0_f32, pin_color),
+        );
+        // Pin body
+        p.line_segment(
+            [egui::pos2(cx + 1.5, cy - 1.5), egui::pos2(cx - 2.0, cy + 2.0)],
+            Stroke::new(2.4_f32, pin_color),
+        );
+        // Pin crossguard
+        p.line_segment(
+            [egui::pos2(cx - 4.0, cy + 0.0), egui::pos2(cx + 0.0, cy + 4.0)],
+            Stroke::new(1.8_f32, pin_color),
+        );
+        // Pin needle
+        p.line_segment(
+            [egui::pos2(cx - 2.0, cy + 2.0), egui::pos2(cx - 4.5, cy + 4.5)],
+            Stroke::new(1.3_f32, pin_color),
+        );
+    }
     (resp.clicked(), hovered, resp)
 }
 
