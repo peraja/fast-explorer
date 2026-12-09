@@ -129,6 +129,7 @@ struct FastExplorerApp {
     has_notepad_pp: bool,
     bg_refresh_tx: Sender<()>,
     bg_refresh_rx: Receiver<()>,
+    bg_menu_pos: Option<egui::Pos2>,
 
     // Channels
     dir_tx: Sender<LoadDirReq>,
@@ -232,6 +233,7 @@ impl FastExplorerApp {
             has_notepad_pp,
             bg_refresh_tx,
             bg_refresh_rx,
+            bg_menu_pos: None,
 
             dir_tx,
             dir_rx,
@@ -1555,12 +1557,17 @@ impl FastExplorerApp {
                     child_ui.add_space(6.0);
 
                     let name_text_w = (row_name_w - 30.0).max(40.0);
-                    let primary_color = if is_selected {
+                    let is_cut = self.clipboard_cut && self.clipboard_paths.contains(&entry.path);
+                    let primary_color = if is_cut {
+                        Color32::from_rgba_unmultiplied(235, 235, 240, 110)
+                    } else if is_selected {
                         Color32::WHITE
                     } else {
                         Color32::from_rgb(235, 235, 240)
                     };
-                    let secondary_color = if is_selected {
+                    let secondary_color = if is_cut {
+                        Color32::from_rgba_unmultiplied(152, 152, 158, 110)
+                    } else if is_selected {
                         Color32::from_rgb(220, 235, 255)
                     } else {
                         Color32::from_rgb(152, 152, 158)
@@ -1780,22 +1787,32 @@ impl FastExplorerApp {
                                 );
                             }
 
+                            let is_cut = self.clipboard_cut && self.clipboard_paths.contains(&entry.path);
                             // Draw icon centered horizontally
                             let icon_rect = egui::Rect::from_center_size(
                                 egui::pos2(rect.center().x, rect.top() + 10.0 + icon_size * 0.5),
                                 Vec2::splat(icon_size),
                             );
                             if let Some(id) = tex_id {
+                                let tint = if is_cut {
+                                    Color32::from_rgba_unmultiplied(255, 255, 255, 115)
+                                } else {
+                                    Color32::WHITE
+                                };
                                 ui.painter().image(
                                     id,
                                     icon_rect,
                                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                                    Color32::WHITE,
+                                    tint,
                                 );
                             }
 
                             // Draw filename centered horizontally (up to 2 lines with ellipsis)
-                            let text_color = Color32::from_rgb(235, 235, 235);
+                            let text_color = if is_cut {
+                                Color32::from_rgba_unmultiplied(235, 235, 235, 115)
+                            } else {
+                                Color32::from_rgb(235, 235, 235)
+                            };
                             let mut job = egui::text::LayoutJob::simple(
                                 entry.name.clone(),
                                 egui::FontId::proportional(12.0),
@@ -2941,6 +2958,7 @@ impl eframe::App for FastExplorerApp {
         self.render_status_bar(ctx);
         self.render_central_panel(ctx);
         self.render_quick_look(ctx);
+        self.render_bg_context_menu(ctx);
         self.handle_drag_and_drop(ctx);
     }
 }
@@ -3120,60 +3138,76 @@ impl FastExplorerApp {
             }
         }
 
-        // Empty-space background context menu (Paste, New folder, Refresh, Terminal, etc.)
-        let bg_id = ui.make_persistent_id(format!("{scroll_id_salt}_bg_ctx"));
-        let bg_open = ui.memory(|m| m.is_popup_open(bg_id));
-        if (!self.marquee_any_item_hovered && self.dragging_paths.is_empty()) || bg_open {
-            let bg_resp = ui.interact(view_rect, bg_id, Sense::click());
-            let mut do_paste = false;
-            let mut do_new_folder = false;
-            let mut do_refresh = false;
-            let mut do_terminal = false;
-            let mut do_explorer = false;
-            let mut do_props = false;
-            let can_paste = !self.clipboard_paths.is_empty() || get_clipboard_files().is_some();
+        // Empty-space background context menu trigger (works anywhere on empty space)
+        if !self.marquee_any_item_hovered
+            && self.dragging_paths.is_empty()
+            && ctx.input(|i| i.pointer.secondary_clicked())
+        {
+            if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                if view_rect.contains(pos) {
+                    self.bg_menu_pos = Some(pos);
+                }
+            }
+        }
+    }
 
-            bg_resp.context_menu(|ui| {
-                if can_paste && ui.button("Paste (Ctrl+V)").clicked() {
-                    do_paste = true;
-                    ui.close_menu();
-                }
-                if ui.button("New folder (Ctrl+Shift+N)").clicked() {
-                    do_new_folder = true;
-                    ui.close_menu();
-                }
-                if ui.button("Refresh (F5)").clicked() {
-                    do_refresh = true;
-                    ui.close_menu();
-                }
-                ui.separator();
-                if ui.button("Open in Terminal").clicked() {
-                    do_terminal = true;
-                    ui.close_menu();
-                }
-                if ui.button("Open in Windows Explorer").clicked() {
-                    do_explorer = true;
-                    ui.close_menu();
-                }
-                if ui.button("Properties").clicked() {
-                    do_props = true;
-                    ui.close_menu();
-                }
+    fn render_bg_context_menu(&mut self, ctx: &egui::Context) {
+        let Some(pos) = self.bg_menu_pos else {
+            return;
+        };
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.bg_menu_pos = None;
+            return;
+        }
+
+        let mut close = false;
+        let can_paste = !self.clipboard_paths.is_empty() || get_clipboard_files().is_some();
+        let area_resp = egui::Area::new(egui::Id::new("bg_context_menu"))
+            .fixed_pos(pos)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::menu(ui.style())
+                    .fill(Color32::from_rgb(42, 42, 46))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 78)))
+                    .rounding(Rounding::same(6.0))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .show(ui, |ui| {
+                        ui.set_min_width(185.0);
+                        if can_paste && ui.button("Paste (Ctrl+V)").clicked() {
+                            self.paste_clipboard();
+                            close = true;
+                        }
+                        if ui.button("New folder (Ctrl+Shift+N)").clicked() {
+                            self.create_new_folder();
+                            close = true;
+                        }
+                        if ui.button("Refresh (F5)").clicked() {
+                            self.refresh();
+                            close = true;
+                        }
+                        ui.separator();
+                        if ui.button("Open in Terminal").clicked() {
+                            open_in_terminal(&self.current_path);
+                            close = true;
+                        }
+                        if ui.button("Open in Windows Explorer").clicked() {
+                            open_in_windows_explorer(&self.current_path);
+                            close = true;
+                        }
+                        if ui.button("Properties").clicked() {
+                            show_properties_dialog(&self.current_path);
+                            close = true;
+                        }
+                    });
             });
 
-            if do_paste {
-                self.paste_clipboard();
-            } else if do_new_folder {
-                self.create_new_folder();
-            } else if do_refresh {
-                self.refresh();
-            } else if do_terminal {
-                open_in_terminal(&self.current_path);
-            } else if do_explorer {
-                open_in_windows_explorer(&self.current_path);
-            } else if do_props {
-                show_properties_dialog(&self.current_path);
-            }
+        if close
+            || (ctx.input(|i| i.pointer.any_pressed())
+                && !area_resp.response.rect.contains(
+                    ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default(),
+                ))
+        {
+            self.bg_menu_pos = None;
         }
     }
 }

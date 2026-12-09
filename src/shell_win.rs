@@ -31,8 +31,8 @@ use windows::Win32::UI::Shell::{
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetIconInfo, SystemParametersInfoW, HICON, ICONINFO, SPIF_SENDCHANGE,
-    SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL,
+    DestroyIcon, GetForegroundWindow, GetIconInfo, SystemParametersInfoW, HICON, ICONINFO,
+    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL,
 };
 
 #[derive(Clone, Debug)]
@@ -758,7 +758,8 @@ pub fn set_clipboard_files(paths: &[PathBuf], is_cut: bool) -> bool {
     let total_bytes = header_sz + wide.len() * 2;
 
     unsafe {
-        if OpenClipboard(HWND::default()).is_err() {
+        let hwnd = GetForegroundWindow();
+        if OpenClipboard(hwnd).is_err() {
             return false;
         }
         let _ = EmptyClipboard();
