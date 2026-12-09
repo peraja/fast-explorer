@@ -2613,37 +2613,59 @@ fn header_cell(
         ui.painter()
             .rect_filled(rect, Rounding::same(4.0), Color32::from_rgb(48, 48, 52));
     }
-    let text = if is_sorted {
-        let arrow = match sort_dir {
-            SortDir::Asc => "^",
-            SortDir::Desc => "v",
-        };
-        format!("{title} {arrow}")
-    } else {
-        title.to_string()
-    };
     let color = if is_sorted {
         Color32::from_rgb(235, 235, 240)
     } else {
         Color32::from_rgb(165, 165, 172)
     };
-    let align = if left_align {
-        egui::Align2::LEFT_CENTER
+    let galley = ui.fonts(|f| {
+        f.layout_no_wrap(
+            title.to_string(),
+            egui::FontId::proportional(12.0),
+            color,
+        )
+    });
+    let text_w = galley.size().x;
+    let text_h = galley.size().y;
+    let painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+    let (text_x, arrow_cx) = if left_align {
+        let tx = rect.left() + 6.0;
+        (tx, tx + text_w + 10.0)
     } else {
-        egui::Align2::RIGHT_CENTER
+        let tx = rect.right() - 8.0 - text_w;
+        (tx, tx - 10.0)
     };
-    let pos = if left_align {
-        egui::pos2(rect.left() + 6.0, rect.center().y)
-    } else {
-        egui::pos2(rect.right() - 8.0, rect.center().y)
-    };
-    ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).text(
-        pos,
-        align,
-        text,
-        egui::FontId::proportional(12.0),
+    painter.galley(
+        egui::pos2(text_x, rect.center().y - text_h * 0.5),
+        galley,
         color,
     );
+    if is_sorted {
+        let cy = rect.center().y;
+        let stroke = Stroke::new(1.5_f32, Color32::from_rgb(190, 195, 205));
+        match sort_dir {
+            SortDir::Asc => {
+                painter.line_segment(
+                    [egui::pos2(arrow_cx - 3.5, cy + 1.5), egui::pos2(arrow_cx, cy - 2.0)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [egui::pos2(arrow_cx, cy - 2.0), egui::pos2(arrow_cx + 3.5, cy + 1.5)],
+                    stroke,
+                );
+            }
+            SortDir::Desc => {
+                painter.line_segment(
+                    [egui::pos2(arrow_cx - 3.5, cy - 1.5), egui::pos2(arrow_cx, cy + 2.0)],
+                    stroke,
+                );
+                painter.line_segment(
+                    [egui::pos2(arrow_cx, cy + 2.0), egui::pos2(arrow_cx + 3.5, cy - 1.5)],
+                    stroke,
+                );
+            }
+        }
+    }
     resp.clicked()
 }
 
