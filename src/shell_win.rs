@@ -850,6 +850,13 @@ pub fn get_clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     }
 }
 
+pub fn is_vk_down(vk: i32) -> bool {
+    extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
 pub fn preview_with_peek(path: &Path) -> bool {
     let candidates = [
         PathBuf::from(r"C:\Program Files\PowerToys\WinUI3Apps\PowerToys.Peek.UI.exe"),

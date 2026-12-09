@@ -24,7 +24,7 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files, get_drives,
-    get_known_folders, is_archive_path, is_image_path, move_many_to_recycle_bin,
+    get_known_folders, is_archive_path, is_image_path, is_vk_down, move_many_to_recycle_bin,
     open_in_notepad_pp, open_in_terminal, open_in_windows_explorer, open_with_dialog,
     open_with_shell, preview_with_peek, set_clipboard_files, set_desktop_background,
     show_properties_dialog, start_os_files_drag, transfer_items_with_shell, SidebarPlace,
@@ -130,6 +130,7 @@ struct FastExplorerApp {
     bg_refresh_tx: Sender<()>,
     bg_refresh_rx: Receiver<()>,
     bg_menu_pos: Option<egui::Pos2>,
+    was_ctrl_v_down: bool,
 
     // Channels
     dir_tx: Sender<LoadDirReq>,
@@ -234,6 +235,7 @@ impl FastExplorerApp {
             bg_refresh_tx,
             bg_refresh_rx,
             bg_menu_pos: None,
+            was_ctrl_v_down: false,
 
             dir_tx,
             dir_rx,
@@ -925,7 +927,14 @@ impl FastExplorerApp {
                 self.clipboard_cut = true;
             }
         }
-        if (do_paste || (input.modifiers.ctrl && input.key_pressed(Key::V)))
+        let ctrl_down = is_vk_down(0x11); // VK_CONTROL
+        let shift_down = is_vk_down(0x10); // VK_SHIFT
+        let v_down = is_vk_down(0x56); // VK_V
+        let ctrl_v_edge = ctrl_down && !shift_down && v_down && !self.was_ctrl_v_down;
+        self.was_ctrl_v_down = ctrl_down && v_down;
+
+        if (do_paste || ctrl_v_edge || (input.modifiers.ctrl && input.key_pressed(Key::V)))
+            && input.focused
             && !ctx.wants_keyboard_input()
         {
             self.paste_clipboard();
