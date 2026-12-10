@@ -546,6 +546,7 @@ dependencies = [
  "crossbeam-channel",
  "eframe",
  "egui",
+ "image",
  "windows",
 ]
 

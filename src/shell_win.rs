@@ -2,7 +2,10 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows::core::PCWSTR;
+use windows::core::{PCWSTR, HSTRING};
+use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
+use windows::Storage::StorageFile;
+use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
 use windows::Win32::Foundation::{HANDLE, HWND, MAX_PATH, POINT, SIZE};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
@@ -855,6 +858,48 @@ pub fn is_vk_down(vk: i32) -> bool {
         fn GetAsyncKeyState(v_key: i32) -> i16;
     }
     unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+pub fn render_pdf_page(path: &Path, page_index: u32, target_width: u32) -> Option<(IconRgba, u32)> {
+    let hpath = HSTRING::from(path.as_os_str());
+    let file = StorageFile::GetFileFromPathAsync(&hpath).ok()?.get().ok()?;
+    let doc = PdfDocument::LoadFromFileAsync(&file).ok()?.get().ok()?;
+    let page_count = doc.PageCount().ok()?;
+    if page_count == 0 {
+        return None;
+    }
+    let idx = page_index.min(page_count - 1);
+    let page = doc.GetPage(idx).ok()?;
+
+    let stream = InMemoryRandomAccessStream::new().ok()?;
+    let opts = PdfPageRenderOptions::new().ok()?;
+    let _ = opts.SetDestinationWidth(target_width);
+    page.RenderWithOptionsToStreamAsync(&stream, &opts)
+        .ok()?
+        .get()
+        .ok()?;
+
+    let size = stream.Size().ok()? as u32;
+    if size == 0 {
+        return None;
+    }
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    let loaded = reader.LoadAsync(size).ok()?.get().ok()?;
+    let mut buf = vec![0u8; loaded as usize];
+    reader.ReadBytes(&mut buf).ok()?;
+
+    let img = image::load_from_memory_with_format(&buf, image::ImageFormat::Png).ok()?;
+    let rgba = img.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    Some((
+        IconRgba {
+            width: w as usize,
+            height: h as usize,
+            pixels: rgba.into_raw(),
+        },
+        page_count,
+    ))
 }
 
 pub fn preview_with_peek(path: &Path) -> bool {

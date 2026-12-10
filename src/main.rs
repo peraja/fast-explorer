@@ -109,6 +109,8 @@ struct FastExplorerApp {
     show_preview_pane: bool,
     show_quick_look: bool,
     text_preview_cache: HashMap<PathBuf, String>,
+    pdf_page: u32,
+    pdf_total_pages: HashMap<PathBuf, u32>,
 
     // Resizable Details columns
     col_modified_w: f32,
@@ -227,6 +229,8 @@ impl FastExplorerApp {
             show_preview_pane: false,
             show_quick_look: false,
             text_preview_cache: HashMap::new(),
+            pdf_page: 0,
+            pdf_total_pages: HashMap::new(),
 
             col_modified_w: 145.0,
             col_type_w: 145.0,
@@ -554,7 +558,14 @@ impl FastExplorerApp {
         let mut uploaded = 0;
         while uploaded < 32 {
             match self.icon_rx.try_recv() {
-                Ok(IconResp { key, rgba }) => {
+                Ok(IconResp {
+                    key,
+                    rgba,
+                    pdf_info,
+                }) => {
+                    if let Some((p, count)) = pdf_info {
+                        self.pdf_total_pages.insert(p, count);
+                    }
                     let img = ColorImage::from_rgba_unmultiplied(
                         [rgba.width, rgba.height],
                         &rgba.pixels,
@@ -594,11 +605,26 @@ impl FastExplorerApp {
             return self.textures.get(self.mac_icon_key_for_dir(&entry.path));
         }
 
-        let (key, want_thumb, large, thumb_size) = match kind {
-            IconKind::Small => (&entry.small_icon_key, false, false, 0),
-            IconKind::LargeIcon => (&entry.large_icon_key, false, true, 0),
-            IconKind::Thumbnail => (&entry.thumb_key, true, true, 96),
-            IconKind::Preview => (&entry.preview_key, true, true, 512),
+        let is_pdf = entry
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("pdf"))
+            .unwrap_or(false);
+
+        let pdf_key;
+        let (key, want_thumb, large, thumb_size, pdf_page) = match kind {
+            IconKind::Small => (&entry.small_icon_key, false, false, 0, 0),
+            IconKind::LargeIcon => (&entry.large_icon_key, false, true, 0, 0),
+            IconKind::Thumbnail => (&entry.thumb_key, true, true, 96, 0),
+            IconKind::Preview => {
+                if is_pdf {
+                    pdf_key = format!("prev:{}:p{}", entry.path.display(), self.pdf_page);
+                    (&pdf_key, true, true, 512, self.pdf_page)
+                } else {
+                    (&entry.preview_key, true, true, 512, 0)
+                }
+            }
         };
 
         if !self.textures.contains_key(key) && self.requested_icons.insert(key.clone()) {
@@ -608,6 +634,7 @@ impl FastExplorerApp {
                 want_thumb,
                 large,
                 thumb_size,
+                pdf_page,
                 use_file_attrs: entry.use_file_attrs_for_icon,
             });
         }
@@ -617,6 +644,9 @@ impl FastExplorerApp {
     fn select_single(&mut self, path: PathBuf) {
         self.selected_paths.clear();
         self.selected_paths.insert(path.clone());
+        if self.selected_path.as_ref() != Some(&path) {
+            self.pdf_page = 0;
+        }
         self.selected_path = Some(path.clone());
         self.selection_anchor = Some(path);
     }
@@ -1315,6 +1345,7 @@ impl FastExplorerApp {
                     want_thumb: false,
                     large: false,
                     thumb_size: 0,
+                    pdf_page: 0,
                     use_file_attrs: false,
                 });
             }
@@ -2511,6 +2542,8 @@ impl FastExplorerApp {
         let mut close = false;
         let mut step: isize = 0;
         let mut do_delete = false;
+        let total_pdf_pages = self.pdf_total_pages.get(&entry.path).copied().unwrap_or(0);
+        let cur_pdf_page = self.pdf_page;
 
         egui::Window::new("quick_look_modal")
             .title_bar(false)
@@ -2540,6 +2573,26 @@ impl FastExplorerApp {
                             .strong()
                             .color(Color32::WHITE),
                     );
+                    if total_pdf_pages > 1 {
+                        ui.add_space(10.0);
+                        if ui
+                            .add_enabled(cur_pdf_page > 0, egui::Button::new("< Page"))
+                            .clicked()
+                        {
+                            self.pdf_page = cur_pdf_page.saturating_sub(1);
+                        }
+                        ui.label(
+                            RichText::new(format!("{} / {}", cur_pdf_page + 1, total_pdf_pages))
+                                .size(12.0)
+                                .color(Color32::from_rgb(190, 195, 205)),
+                        );
+                        if ui
+                            .add_enabled(cur_pdf_page + 1 < total_pdf_pages, egui::Button::new("Page >"))
+                            .clicked()
+                        {
+                            self.pdf_page = (cur_pdf_page + 1).min(total_pdf_pages - 1);
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("X Close").on_hover_text("Space / Esc").clicked() {
                             close = true;

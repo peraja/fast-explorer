@@ -8,7 +8,7 @@ use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTME
 
 use crate::shell_win::{
     extract_shell_icon, extract_shell_large_icon, extract_shell_thumbnail, get_file_type_name,
-    IconRgba,
+    render_pdf_page, IconRgba,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,12 +60,14 @@ pub struct IconReq {
     pub want_thumb: bool,
     pub large: bool,
     pub thumb_size: i32,
+    pub pdf_page: u32,
     pub use_file_attrs: bool,
 }
 
 pub struct IconResp {
     pub key: String,
     pub rgba: IconRgba,
+    pub pdf_info: Option<(PathBuf, u32)>,
 }
 
 pub fn spawn_dir_worker(
@@ -209,7 +211,23 @@ pub fn spawn_icon_worker(
         }
 
         while let Ok(req) = rx.recv() {
-            let rgba = if req.want_thumb {
+            let is_pdf = req
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+
+            let mut pdf_info = None;
+            let rgba = if req.want_thumb && req.thumb_size >= 256 && is_pdf {
+                if let Some((img, count)) = render_pdf_page(&req.path, req.pdf_page, 760) {
+                    pdf_info = Some((req.path.clone(), count));
+                    Some(img)
+                } else {
+                    extract_shell_thumbnail(&req.path, req.thumb_size)
+                        .or_else(|| extract_shell_large_icon(&req.path, 256))
+                }
+            } else if req.want_thumb {
                 let sz = if req.thumb_size > 0 { req.thumb_size } else { 96 };
                 extract_shell_thumbnail(&req.path, sz)
                     .or_else(|| extract_shell_large_icon(&req.path, sz.min(256)))
@@ -222,7 +240,11 @@ pub fn spawn_icon_worker(
             };
 
             if let Some(rgba) = rgba {
-                let _ = tx.send(IconResp { key: req.key, rgba });
+                let _ = tx.send(IconResp {
+                    key: req.key,
+                    rgba,
+                    pdf_info,
+                });
                 ctx.request_repaint();
             }
         }
