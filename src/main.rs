@@ -139,6 +139,7 @@ struct FastExplorerApp {
     type_ahead_buf: String,
     type_ahead_at: Instant,
     scroll_to_selected: bool,
+    last_grid_cols: usize,
 
     pending_select_path: Option<PathBuf>,
     folder_prefs: HashMap<String, FolderPref>,
@@ -258,6 +259,7 @@ impl FastExplorerApp {
             type_ahead_buf: String::new(),
             type_ahead_at: Instant::now(),
             scroll_to_selected: false,
+            last_grid_cols: 1,
 
             pending_select_path: initial_select,
             folder_prefs,
@@ -1218,9 +1220,19 @@ impl FastExplorerApp {
             } else if input.key_pressed(Key::Space) && self.selected_path.is_some() {
                 self.show_quick_look = true;
             } else if input.key_pressed(Key::ArrowDown) {
-                self.step_selection(1, shift);
+                let cols = if self.view_mode == ViewMode::Details {
+                    1
+                } else {
+                    self.last_grid_cols.max(1) as isize
+                };
+                self.step_selection(cols, shift);
             } else if input.key_pressed(Key::ArrowUp) {
-                self.step_selection(-1, shift);
+                let cols = if self.view_mode == ViewMode::Details {
+                    1
+                } else {
+                    self.last_grid_cols.max(1) as isize
+                };
+                self.step_selection(-cols, shift);
             } else if input.key_pressed(Key::ArrowRight) && self.view_mode != ViewMode::Details {
                 self.step_selection(1, shift);
             } else if input.key_pressed(Key::ArrowLeft) && self.view_mode != ViewMode::Details {
@@ -1543,6 +1555,7 @@ impl FastExplorerApp {
     }
 
     fn render_details_view(&mut self, ui: &mut egui::Ui) {
+        self.last_grid_cols = 1;
         let avail_w = ui.available_width();
         let divider_w = 6.0;
         let min_name_w = 140.0;
@@ -1966,6 +1979,7 @@ impl FastExplorerApp {
             )
         };
         let cols = ((avail_w / tile_w).floor() as usize).max(1);
+        self.last_grid_cols = cols;
         let total_items = self.filtered_indices.len();
         let total_rows = total_items.div_ceil(cols);
 
@@ -2151,6 +2165,7 @@ impl FastExplorerApp {
         let tile_h = (68.0 * z).clamp(48.0, 120.0);
         let tile_icon_sz = (44.0 * z).clamp(28.0, 84.0);
         let cols = ((avail_w / tile_w).floor() as usize).max(1);
+        self.last_grid_cols = cols;
         let total_items = self.filtered_indices.len();
         let total_rows = total_items.div_ceil(cols);
 
