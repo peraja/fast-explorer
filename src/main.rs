@@ -103,6 +103,7 @@ struct FastExplorerApp {
     collapsed_groups: HashSet<String>,
     display_rows: Vec<DisplayRow>,
     view_mode: ViewMode,
+    zoom_scale: f32,
     show_preview_pane: bool,
     show_quick_look: bool,
     text_preview_cache: HashMap<PathBuf, String>,
@@ -218,6 +219,7 @@ impl FastExplorerApp {
             collapsed_groups: HashSet::new(),
             display_rows: Vec::new(),
             view_mode: ViewMode::Details,
+            zoom_scale: 1.0,
             show_preview_pane: false,
             show_quick_look: false,
             text_preview_cache: HashMap::new(),
@@ -264,25 +266,22 @@ impl FastExplorerApp {
             requested_icons: HashSet::new(),
         };
 
-        // Pre-request sidebar icons
-        for path in app
-            .pinned_places
-            .iter()
-            .map(|p| &p.path)
-            .chain(app.custom_pins.iter())
-            .chain(app.drives.iter().map(|d| &d.path))
-        {
-            let key = format!("dir:{}", path.display());
-            if app.requested_icons.insert(key.clone()) {
-                let _ = app.icon_tx.send(IconReq {
-                    key,
-                    path: path.clone(),
-                    want_thumb: false,
-                    large: false,
-                    thumb_size: 0,
-                    use_file_attrs: false,
-                });
-            }
+        // Load embedded macOS-style folder & drive icons (zero external dependencies)
+        let embedded_icons: [(&str, &[u8]); 9] = [
+            ("mac:folder", include_bytes!("../assets/mac_folder.rgba")),
+            ("mac:home", include_bytes!("../assets/mac_home.rgba")),
+            ("mac:desktop", include_bytes!("../assets/mac_desktop.rgba")),
+            ("mac:downloads", include_bytes!("../assets/mac_downloads.rgba")),
+            ("mac:documents", include_bytes!("../assets/mac_documents.rgba")),
+            ("mac:pictures", include_bytes!("../assets/mac_pictures.rgba")),
+            ("mac:music", include_bytes!("../assets/mac_music.rgba")),
+            ("mac:videos", include_bytes!("../assets/mac_videos.rgba")),
+            ("mac:drive", include_bytes!("../assets/mac_drive.rgba")),
+        ];
+        for (key, bytes) in embedded_icons {
+            let img = ColorImage::from_rgba_unmultiplied([128, 128], bytes);
+            let tex = cc.egui_ctx.load_texture(key, img, TextureOptions::LINEAR);
+            app.textures.insert(key.to_string(), tex);
         }
 
         app.load_dir(initial_path, false);
@@ -554,7 +553,32 @@ impl FastExplorerApp {
         }
     }
 
+    fn mac_icon_key_for_dir(&self, path: &Path) -> &'static str {
+        for place in &self.pinned_places {
+            if place.path == path {
+                return match place.label.as_str() {
+                    "Home" => "mac:home",
+                    "Desktop" => "mac:desktop",
+                    "Downloads" => "mac:downloads",
+                    "Documents" => "mac:documents",
+                    "Pictures" => "mac:pictures",
+                    "Music" => "mac:music",
+                    "Videos" => "mac:videos",
+                    _ => "mac:folder",
+                };
+            }
+        }
+        if path.parent().is_none() || self.drives.iter().any(|d| d.path == path) {
+            return "mac:drive";
+        }
+        "mac:folder"
+    }
+
     fn get_or_request_icon(&mut self, entry: &FileEntry, kind: IconKind) -> Option<&TextureHandle> {
+        if entry.is_dir {
+            return self.textures.get(self.mac_icon_key_for_dir(&entry.path));
+        }
+
         let (key, want_thumb, large, thumb_size) = match kind {
             IconKind::Small => (&entry.small_icon_key, false, false, 0),
             IconKind::LargeIcon => (&entry.large_icon_key, false, true, 0),
@@ -801,8 +825,7 @@ impl FastExplorerApp {
     }
 
     fn get_sidebar_icon(&self, path: &Path) -> Option<&TextureHandle> {
-        let key = format!("dir:{}", path.display());
-        self.textures.get(&key)
+        self.textures.get(self.mac_icon_key_for_dir(path))
     }
 
     fn create_new_folder(&mut self) {
@@ -913,7 +936,15 @@ impl FastExplorerApp {
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        let zoom_delta = ctx.input(|i| i.zoom_delta());
+        if (zoom_delta - 1.0).abs() > 0.001 {
+            self.zoom_scale = (self.zoom_scale * zoom_delta).clamp(0.55, 2.2);
+        }
+
         let input = ctx.input(|i| i.clone());
+        if input.modifiers.ctrl && input.key_pressed(Key::Num0) {
+            self.zoom_scale = 1.0;
+        }
 
         if input.modifiers.alt && input.key_pressed(Key::ArrowLeft) {
             self.navigate_back();
@@ -1427,7 +1458,8 @@ impl FastExplorerApp {
         ui.add_space(2.0);
 
         let total = self.display_rows.len();
-        let row_height = 24.0;
+        let row_height = (24.0 * self.zoom_scale).clamp(18.0, 42.0);
+        let row_icon_sz = (16.0 * self.zoom_scale).clamp(12.0, 28.0);
         let mut open_dir: Option<PathBuf> = None;
         let mut open_file: Option<PathBuf> = None;
         let mut context_action: Option<ContextAction> = None;
@@ -1612,9 +1644,9 @@ impl FastExplorerApp {
                     child_ui.add_space(8.0);
 
                     if let Some(id) = tex_id {
-                        child_ui.image((id, Vec2::splat(16.0)));
+                        child_ui.image((id, Vec2::splat(row_icon_sz)));
                     } else {
-                        child_ui.add_space(16.0);
+                        child_ui.add_space(row_icon_sz);
                     }
                     child_ui.add_space(6.0);
 
@@ -1748,10 +1780,21 @@ impl FastExplorerApp {
 
     fn render_grid_view(&mut self, ui: &mut egui::Ui, use_thumbnails: bool) {
         let avail_w = ui.available_width();
+        let z = self.zoom_scale;
         let (tile_w, tile_h, icon_size, icon_kind) = if use_thumbnails {
-            (126.0, 134.0, 80.0, IconKind::Thumbnail)
+            (
+                (126.0 * z).clamp(72.0, 260.0),
+                (134.0 * z).clamp(80.0, 270.0),
+                (80.0 * z).clamp(36.0, 180.0),
+                IconKind::Thumbnail,
+            )
         } else {
-            (104.0, 106.0, 48.0, IconKind::LargeIcon)
+            (
+                (104.0 * z).clamp(62.0, 220.0),
+                (106.0 * z).clamp(68.0, 225.0),
+                (48.0 * z).clamp(24.0, 128.0),
+                IconKind::LargeIcon,
+            )
         };
         let cols = ((avail_w / tile_w).floor() as usize).max(1);
         let total_items = self.filtered_indices.len();
@@ -1934,8 +1977,10 @@ impl FastExplorerApp {
 
     fn render_tiles_view(&mut self, ui: &mut egui::Ui) {
         let avail_w = ui.available_width();
-        let tile_w = 265.0;
-        let tile_h = 68.0;
+        let z = self.zoom_scale;
+        let tile_w = (265.0 * z).clamp(180.0, 460.0);
+        let tile_h = (68.0 * z).clamp(48.0, 120.0);
+        let tile_icon_sz = (44.0 * z).clamp(28.0, 84.0);
         let cols = ((avail_w / tile_w).floor() as usize).max(1);
         let total_items = self.filtered_indices.len();
         let total_rows = total_items.div_ceil(cols);
@@ -2042,9 +2087,9 @@ impl FastExplorerApp {
                             tile_ui.set_clip_rect(ui.clip_rect().intersect(rect));
                             tile_ui.add_space(8.0);
                             if let Some(id) = tex_id {
-                                tile_ui.image((id, Vec2::splat(44.0)));
+                                tile_ui.image((id, Vec2::splat(tile_icon_sz)));
                             } else {
-                                tile_ui.add_space(44.0);
+                                tile_ui.add_space(tile_icon_sz);
                             }
                             tile_ui.add_space(8.0);
 
