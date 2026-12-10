@@ -109,6 +109,10 @@ struct FastExplorerApp {
     show_preview_pane: bool,
     show_quick_look: bool,
     text_preview_cache: HashMap<PathBuf, String>,
+    ql_edit_path: Option<PathBuf>,
+    ql_edit_buf: String,
+    ql_edit_dirty: bool,
+    ql_saved_notice: Option<Instant>,
     pdf_page: u32,
     pdf_total_pages: HashMap<PathBuf, u32>,
 
@@ -229,6 +233,10 @@ impl FastExplorerApp {
             show_preview_pane: false,
             show_quick_look: false,
             text_preview_cache: HashMap::new(),
+            ql_edit_path: None,
+            ql_edit_buf: String::new(),
+            ql_edit_dirty: false,
+            ql_saved_notice: None,
             pdf_page: 0,
             pdf_total_pages: HashMap::new(),
 
@@ -627,7 +635,10 @@ impl FastExplorerApp {
             }
         };
 
-        if !self.textures.contains_key(key) && self.requested_icons.insert(key.clone()) {
+        if self.textures.contains_key(key) {
+            return self.textures.get(key);
+        }
+        if self.requested_icons.insert(key.clone()) {
             let _ = self.icon_tx.send(IconReq {
                 key: key.clone(),
                 path: entry.path.clone(),
@@ -639,6 +650,22 @@ impl FastExplorerApp {
             });
         }
         self.textures.get(key)
+    }
+
+    fn get_or_request_pdf_page(&mut self, path: &Path, page: u32) -> Option<(egui::TextureId, Vec2)> {
+        let key = format!("prev:{}:p{}", path.display(), page);
+        if !self.textures.contains_key(&key) && self.requested_icons.insert(key.clone()) {
+            let _ = self.icon_tx.send(IconReq {
+                key: key.clone(),
+                path: path.to_path_buf(),
+                want_thumb: true,
+                large: true,
+                thumb_size: 512,
+                pdf_page: page,
+                use_file_attrs: false,
+            });
+        }
+        self.textures.get(&key).map(|t| (t.id(), t.size_vec2()))
     }
 
     fn select_single(&mut self, path: PathBuf) {
@@ -1148,12 +1175,16 @@ impl FastExplorerApp {
             }
         }
         if self.show_quick_look {
-            if input.key_pressed(Key::Escape) || input.key_pressed(Key::Space) {
+            if input.key_pressed(Key::Escape)
+                || (input.key_pressed(Key::Space) && !ctx.wants_keyboard_input())
+            {
                 self.show_quick_look = false;
-            } else if input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowUp) {
-                self.step_selection(-1, false);
-            } else if input.key_pressed(Key::ArrowRight) || input.key_pressed(Key::ArrowDown) {
-                self.step_selection(1, false);
+            } else if !ctx.wants_keyboard_input() {
+                if input.key_pressed(Key::ArrowLeft) || input.key_pressed(Key::ArrowUp) {
+                    self.step_selection(-1, false);
+                } else if input.key_pressed(Key::ArrowRight) || input.key_pressed(Key::ArrowDown) {
+                    self.step_selection(1, false);
+                }
             }
         } else if self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
             let shift = input.modifiers.shift;
@@ -2453,9 +2484,9 @@ impl FastExplorerApp {
                                 );
                             });
                     } else if let Some((id, sz)) = tex_id {
-                        let max_w = ui.available_width().min(260.0);
-                        let scale = (max_w / sz.x.max(1.0)).min(220.0 / sz.y.max(1.0)).min(1.0);
-                        let disp = Vec2::new(sz.x * scale, sz.y * scale);
+                        let max_w = ui.available_width().min(260.0).max(10.0);
+                        let scale = (max_w / sz.x.max(1.0)).min(220.0 / sz.y.max(1.0)).min(1.0).max(0.01);
+                        let disp = Vec2::new((sz.x * scale).max(1.0), (sz.y * scale).max(1.0));
                         ui.vertical_centered(|ui| {
                             ui.image((id, disp));
                         });
@@ -2527,12 +2558,35 @@ impl FastExplorerApp {
             return;
         };
 
-        let text_preview = if !entry.is_dir {
-            self.get_or_load_text_preview(&entry.path)
-        } else {
-            None
-        };
-        let tex_id = if text_preview.is_none() {
+        let is_pdf = !entry.is_dir
+            && entry
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("pdf"))
+                .unwrap_or(false);
+        let is_text = !entry.is_dir && is_text_editable(&entry.path);
+
+        if is_text {
+            if self.ql_edit_path.as_ref() != Some(&entry.path) {
+                let txt = std::fs::read(&entry.path)
+                    .map(|b| {
+                        let slice = &b[..b.len().min(512 * 1024)];
+                        String::from_utf8_lossy(slice).into_owned()
+                    })
+                    .unwrap_or_default();
+                self.ql_edit_path = Some(entry.path.clone());
+                self.ql_edit_buf = txt;
+                self.ql_edit_dirty = false;
+                self.ql_saved_notice = None;
+            }
+        } else if self.ql_edit_path.is_some() {
+            self.ql_edit_path = None;
+            self.ql_edit_buf.clear();
+            self.ql_edit_dirty = false;
+        }
+
+        let tex_id = if !is_text && !is_pdf {
             self.get_or_request_icon(&entry, IconKind::Preview)
                 .map(|t| (t.id(), t.size_vec2()))
         } else {
@@ -2542,15 +2596,19 @@ impl FastExplorerApp {
         let mut close = false;
         let mut step: isize = 0;
         let mut do_delete = false;
-        let total_pdf_pages = self.pdf_total_pages.get(&entry.path).copied().unwrap_or(0);
-        let cur_pdf_page = self.pdf_page;
+        let mut do_save = is_text && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
+        let total_pdf_pages = if is_pdf {
+            self.pdf_total_pages.get(&entry.path).copied().unwrap_or(1).max(1)
+        } else {
+            0
+        };
 
         egui::Window::new("quick_look_modal")
             .title_bar(false)
             .collapsible(false)
             .resizable(true)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .default_size([720.0, 540.0])
+            .default_size([740.0, 560.0])
             .frame(
                 egui::Frame::none()
                     .fill(Color32::from_rgb(34, 34, 36))
@@ -2567,35 +2625,45 @@ impl FastExplorerApp {
                         step = 1;
                     }
                     ui.add_space(8.0);
+                    let title = if is_text && self.ql_edit_dirty {
+                        format!("{} *", entry.name)
+                    } else {
+                        entry.name.clone()
+                    };
                     ui.label(
-                        RichText::new(&entry.name)
+                        RichText::new(title)
                             .size(14.0)
                             .strong()
                             .color(Color32::WHITE),
                     );
-                    if total_pdf_pages > 1 {
-                        ui.add_space(10.0);
-                        if ui
-                            .add_enabled(cur_pdf_page > 0, egui::Button::new("< Page"))
-                            .clicked()
-                        {
-                            self.pdf_page = cur_pdf_page.saturating_sub(1);
-                        }
+                    if is_pdf && total_pdf_pages > 1 {
                         ui.label(
-                            RichText::new(format!("{} / {}", cur_pdf_page + 1, total_pdf_pages))
+                            RichText::new(format!("({total_pdf_pages} pages)"))
                                 .size(12.0)
-                                .color(Color32::from_rgb(190, 195, 205)),
+                                .color(Color32::from_rgb(165, 170, 180)),
                         );
-                        if ui
-                            .add_enabled(cur_pdf_page + 1 < total_pdf_pages, egui::Button::new("Page >"))
-                            .clicked()
-                        {
-                            self.pdf_page = (cur_pdf_page + 1).min(total_pdf_pages - 1);
+                    }
+                    if let Some(t) = self.ql_saved_notice {
+                        if t.elapsed() < Duration::from_secs(2) {
+                            ui.label(
+                                RichText::new("Saved!")
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(80, 210, 120)),
+                            );
                         }
                     }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("X Close").on_hover_text("Space / Esc").clicked() {
+                        // Icon-only Close button
+                        if icon_close_button(ui).on_hover_text("Close (Esc)").clicked() {
                             close = true;
+                        }
+                        // Icon-only Delete button (no text)
+                        if icon_trash_button(ui)
+                            .on_hover_text("Delete (Recycle Bin)")
+                            .clicked()
+                        {
+                            do_delete = true;
                         }
                         if ui.button("Open").clicked() {
                             if entry.is_dir {
@@ -2608,8 +2676,16 @@ impl FastExplorerApp {
                         if ui.button("PowerToys Peek").clicked() {
                             preview_with_peek(&entry.path);
                         }
-                        if ui.button("Delete").on_hover_text("Move to Recycle Bin (Del)").clicked() {
-                            do_delete = true;
+                        if is_text {
+                            let save_btn = if self.ql_edit_dirty {
+                                egui::Button::new(RichText::new("Save (Ctrl+S)").color(Color32::WHITE))
+                                    .fill(Color32::from_rgb(10, 132, 255))
+                            } else {
+                                egui::Button::new("Save")
+                            };
+                            if ui.add(save_btn).on_hover_text("Save changes (Ctrl+S)").clicked() {
+                                do_save = true;
+                            }
                         }
                     });
                 });
@@ -2619,21 +2695,58 @@ impl FastExplorerApp {
                     .id_salt("quick_look_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        if let Some(txt) = text_preview {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(txt)
-                                        .monospace()
-                                        .size(12.5)
-                                        .color(Color32::from_rgb(230, 230, 235)),
-                                )
-                                .wrap(),
+                        if is_text {
+                            let edit = ui.add_sized(
+                                [ui.available_width().max(200.0), ui.available_height().max(420.0)],
+                                egui::TextEdit::multiline(&mut self.ql_edit_buf)
+                                    .code_editor()
+                                    .lock_focus(true),
                             );
+                            if edit.changed() {
+                                self.ql_edit_dirty = true;
+                            }
+                        } else if is_pdf {
+                            let max_w = ui.available_width().max(240.0);
+                            for p in 0..total_pdf_pages {
+                                let est_h = max_w * 1.414;
+                                let page_tex = self.get_or_request_pdf_page(&entry.path, p);
+                                let disp = if let Some((_, sz)) = page_tex {
+                                    let scale = (max_w / sz.x.max(1.0)).min(1.5).max(0.01);
+                                    Vec2::new((sz.x * scale).max(1.0), (sz.y * scale).max(1.0))
+                                } else {
+                                    Vec2::new(max_w.min(680.0), est_h.min(920.0))
+                                };
+                                ui.vertical_centered(|ui| {
+                                    if let Some((id, _)) = page_tex {
+                                        ui.image((id, disp));
+                                    } else {
+                                        let (rect, _) = ui.allocate_exact_size(disp, Sense::hover());
+                                        if ui.is_rect_visible(rect) {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                Rounding::same(4.0),
+                                                Color32::from_rgb(44, 44, 48),
+                                            );
+                                            ui.painter().text(
+                                                rect.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                format!("Loading page {}...", p + 1),
+                                                egui::FontId::proportional(13.0),
+                                                Color32::from_rgb(160, 160, 170),
+                                            );
+                                        }
+                                    }
+                                    ui.add_space(10.0);
+                                });
+                            }
                         } else if let Some((id, sz)) = tex_id {
                             let max_w = ui.available_width().max(200.0);
-                            let max_h = 440.0;
-                            let scale = (max_w / sz.x.max(1.0)).min(max_h / sz.y.max(1.0)).min(1.5);
-                            let disp = Vec2::new(sz.x * scale, sz.y * scale);
+                            let max_h = 460.0;
+                            let scale = (max_w / sz.x.max(1.0))
+                                .min(max_h / sz.y.max(1.0))
+                                .min(1.5)
+                                .max(0.01);
+                            let disp = Vec2::new((sz.x * scale).max(1.0), (sz.y * scale).max(1.0));
                             ui.vertical_centered(|ui| {
                                 ui.add_space(10.0);
                                 ui.image((id, disp));
@@ -2647,6 +2760,14 @@ impl FastExplorerApp {
                     });
             });
 
+        if do_save && is_text {
+            if std::fs::write(&entry.path, self.ql_edit_buf.as_bytes()).is_ok() {
+                self.ql_edit_dirty = false;
+                self.ql_saved_notice = Some(Instant::now());
+                self.text_preview_cache
+                    .insert(entry.path.clone(), self.ql_edit_buf.clone());
+            }
+        }
         if close {
             self.show_quick_look = false;
         } else if do_delete {
@@ -2953,6 +3074,40 @@ fn draw_cell_text(
     ui.painter()
         .with_clip_rect(rect)
         .galley(egui::pos2(x, y), galley, color);
+}
+
+fn icon_close_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
+    let bg = if resp.hovered() {
+        Color32::from_rgb(190, 55, 55)
+    } else {
+        Color32::from_rgb(56, 56, 60)
+    };
+    ui.painter().rect_filled(rect, Rounding::same(5.0), bg);
+    let c = rect.center();
+    let stroke = Stroke::new(1.6_f32, Color32::from_rgb(235, 235, 240));
+    ui.painter().line_segment([egui::pos2(c.x - 4.0, c.y - 4.0), egui::pos2(c.x + 4.0, c.y + 4.0)], stroke);
+    ui.painter().line_segment([egui::pos2(c.x + 4.0, c.y - 4.0), egui::pos2(c.x - 4.0, c.y + 4.0)], stroke);
+    resp
+}
+
+fn icon_trash_button(ui: &mut egui::Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(24.0, 22.0), Sense::click());
+    let bg = if resp.hovered() {
+        Color32::from_rgb(160, 52, 52)
+    } else {
+        Color32::from_rgb(56, 56, 60)
+    };
+    ui.painter().rect_filled(rect, Rounding::same(5.0), bg);
+    let c = rect.center();
+    let stroke = Stroke::new(1.3_f32, Color32::from_rgb(235, 235, 240));
+    // Lid + handle
+    ui.painter().line_segment([egui::pos2(c.x - 5.0, c.y - 4.0), egui::pos2(c.x + 5.0, c.y - 4.0)], stroke);
+    ui.painter().line_segment([egui::pos2(c.x - 2.0, c.y - 6.0), egui::pos2(c.x + 2.0, c.y - 6.0)], stroke);
+    // Bin body
+    let bin = egui::Rect::from_min_max(egui::pos2(c.x - 4.0, c.y - 2.0), egui::pos2(c.x + 4.0, c.y + 6.0));
+    ui.painter().rect_stroke(bin, Rounding::same(1.0), stroke);
+    resp
 }
 
 fn is_text_editable(path: &Path) -> bool {

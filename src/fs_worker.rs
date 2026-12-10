@@ -3,8 +3,10 @@ use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crossbeam_channel::{Receiver, Sender};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use crossbeam_channel::{unbounded, Receiver, Sender};
+use windows::Win32::System::Com::{
+    CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED,
+};
 
 use crate::shell_win::{
     extract_shell_icon, extract_shell_large_icon, extract_shell_thumbnail, get_file_type_name,
@@ -205,6 +207,36 @@ pub fn spawn_icon_worker(
     tx: Sender<IconResp>,
     ctx: egui::Context,
 ) {
+    // Dedicated MTA thread for WinRT Windows.Data.Pdf rendering
+    let (pdf_tx, pdf_rx) = unbounded::<IconReq>();
+    let tx_pdf = tx.clone();
+    let ctx_pdf = ctx.clone();
+    std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        while let Ok(req) = pdf_rx.recv() {
+            let mut pdf_info = None;
+            let rgba = if let Some((img, count)) = render_pdf_page(&req.path, req.pdf_page, 760) {
+                pdf_info = Some((req.path.clone(), count));
+                Some(img)
+            } else {
+                extract_shell_large_icon(&req.path, 256)
+            };
+            if let Some(rgba) = rgba {
+                let _ = tx_pdf.send(IconResp {
+                    key: req.key,
+                    rgba,
+                    pdf_info,
+                });
+                ctx_pdf.request_repaint();
+            }
+        }
+        unsafe {
+            CoUninitialize();
+        }
+    });
+
     std::thread::spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -218,16 +250,12 @@ pub fn spawn_icon_worker(
                 .map(|e| e.eq_ignore_ascii_case("pdf"))
                 .unwrap_or(false);
 
-            let mut pdf_info = None;
-            let rgba = if req.want_thumb && req.thumb_size >= 256 && is_pdf {
-                if let Some((img, count)) = render_pdf_page(&req.path, req.pdf_page, 760) {
-                    pdf_info = Some((req.path.clone(), count));
-                    Some(img)
-                } else {
-                    extract_shell_thumbnail(&req.path, req.thumb_size)
-                        .or_else(|| extract_shell_large_icon(&req.path, 256))
-                }
-            } else if req.want_thumb {
+            if req.want_thumb && req.thumb_size >= 256 && is_pdf {
+                let _ = pdf_tx.send(req);
+                continue;
+            }
+
+            let rgba = if req.want_thumb {
                 let sz = if req.thumb_size > 0 { req.thumb_size } else { 96 };
                 extract_shell_thumbnail(&req.path, sz)
                     .or_else(|| extract_shell_large_icon(&req.path, sz.min(256)))
@@ -243,7 +271,7 @@ pub fn spawn_icon_worker(
                 let _ = tx.send(IconResp {
                     key: req.key,
                     rgba,
-                    pdf_info,
+                    pdf_info: None,
                 });
                 ctx.request_repaint();
             }
