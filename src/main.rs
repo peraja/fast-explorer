@@ -771,10 +771,38 @@ impl FastExplorerApp {
                     .position(|&idx| entries.get(idx).map(|e| &e.path == sel).unwrap_or(false))
             })
         };
+        let len = self.filtered_indices.len();
         let next_pos = match cur_pos {
             Some(p) => {
                 let n = p as isize + delta;
-                n.clamp(0, (self.filtered_indices.len() - 1) as isize) as usize
+                if extend_range {
+                    n.clamp(0, (len - 1) as isize) as usize
+                } else if n < 0 {
+                    let step = delta.unsigned_abs();
+                    if step <= 1 {
+                        len - 1
+                    } else {
+                        let col = p % step;
+                        let last_row = (len - 1) / step;
+                        let cand = last_row * step + col;
+                        if cand < len {
+                            cand
+                        } else if last_row > 0 {
+                            (last_row - 1) * step + col
+                        } else {
+                            len - 1
+                        }
+                    }
+                } else if n >= len as isize {
+                    let step = delta.unsigned_abs();
+                    if step <= 1 {
+                        0
+                    } else {
+                        (p % step).min(len - 1)
+                    }
+                } else {
+                    n as usize
+                }
             }
             None => 0,
         };
@@ -3356,19 +3384,18 @@ fn is_text_editable(path: &Path) -> bool {
 
 fn ensure_row_visible(ui: &mut egui::Ui, id_salt: &str, row_idx: usize, row_height: f32) {
     let scroll_id = ui.make_persistent_id(id_salt);
-    let view_h = ui.available_height();
+    let view_h = ui.available_height().max(1.0);
     let row_step = row_height + ui.spacing().item_spacing.y;
     let target_top = row_idx as f32 * row_step;
-    let target_bottom = target_top + row_height;
+    let target_bottom = target_top + row_height + 16.0;
 
-    if let Some(mut state) = egui::scroll_area::State::load(ui.ctx(), scroll_id) {
-        if target_top < state.offset.y {
-            state.offset.y = target_top;
-            state.store(ui.ctx(), scroll_id);
-        } else if target_bottom > state.offset.y + view_h {
-            state.offset.y = (target_bottom - view_h).max(0.0);
-            state.store(ui.ctx(), scroll_id);
-        }
+    let mut state = egui::scroll_area::State::load(ui.ctx(), scroll_id).unwrap_or_default();
+    if target_top < state.offset.y {
+        state.offset.y = target_top.max(0.0);
+        state.store(ui.ctx(), scroll_id);
+    } else if target_bottom > state.offset.y + view_h {
+        state.offset.y = (target_bottom - view_h).max(0.0);
+        state.store(ui.ctx(), scroll_id);
     }
 }
 
