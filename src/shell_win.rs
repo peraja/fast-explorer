@@ -11,7 +11,9 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
-use windows::Win32::Storage::FileSystem::{GetLogicalDrives, GetVolumeInformationW};
+use windows::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW,
+};
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
@@ -49,6 +51,8 @@ pub struct IconRgba {
 pub struct SidebarPlace {
     pub label: String,
     pub path: PathBuf,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
 }
 
 fn to_wide(s: &OsStr) -> Vec<u16> {
@@ -80,6 +84,8 @@ pub fn get_known_folders() -> Vec<SidebarPlace> {
                     out.push(SidebarPlace {
                         label: label.to_string(),
                         path: PathBuf::from(s),
+                        free_bytes: 0,
+                        total_bytes: 0,
                     });
                 }
             }
@@ -118,9 +124,22 @@ pub fn get_drives() -> Vec<SidebarPlace> {
             } else {
                 format!("Drive ({letter}:)")
             };
+            let mut free_avail = 0u64;
+            let mut total_bytes = 0u64;
+            let mut total_free = 0u64;
+            let _ = unsafe {
+                GetDiskFreeSpaceExW(
+                    PCWSTR(wide_root.as_ptr()),
+                    Some(&mut free_avail),
+                    Some(&mut total_bytes),
+                    Some(&mut total_free),
+                )
+            };
             out.push(SidebarPlace {
                 label,
                 path: PathBuf::from(root),
+                free_bytes: free_avail,
+                total_bytes,
             });
         }
     }

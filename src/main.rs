@@ -396,6 +396,7 @@ impl FastExplorerApp {
     }
 
     fn refresh(&mut self) {
+        self.drives = get_drives();
         let p = self.current_path.clone();
         self.load_dir(p, false);
     }
@@ -1492,13 +1493,14 @@ impl FastExplorerApp {
                     for drive in &self.drives {
                         let selected = self.current_path == drive.path;
                         let tex_id = self.get_sidebar_icon(&drive.path).map(|t| t.id());
-                        let (clicked, hovered, _resp) = sidebar_row(
+                        let (clicked, hovered, _resp) = sidebar_drive_row(
                             ui,
                             &drive.label,
                             tex_id,
+                            drive.free_bytes,
+                            drive.total_bytes,
                             selected,
                             !self.dragging_paths.is_empty(),
-                            false,
                         );
                         if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
@@ -1506,6 +1508,7 @@ impl FastExplorerApp {
                         if clicked {
                             nav_target = Some(drive.path.clone());
                         }
+                        ui.add_space(2.0);
                     }
 
                     if let Some(target) = unpin_target {
@@ -2898,6 +2901,145 @@ impl FastExplorerApp {
                 });
             });
     }
+}
+
+fn format_drive_gb(bytes: u64) -> String {
+    const TB: f64 = 1024.0 * 1024.0 * 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= TB {
+        format!("{:.1} TB", b / TB)
+    } else if b >= 100.0 * GB {
+        format!("{:.0} GB", b / GB)
+    } else if b >= GB {
+        format!("{:.1} GB", b / GB)
+    } else {
+        format!("{:.0} MB", b / MB)
+    }
+}
+
+fn sidebar_drive_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    tex_id: Option<egui::TextureId>,
+    free_bytes: u64,
+    total_bytes: u64,
+    selected: bool,
+    is_dragging: bool,
+) -> (bool, bool, egui::Response) {
+    let has_space = total_bytes > 0;
+    let h = if has_space { 48.0 } else { 26.0 };
+    let w = ui.available_width();
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let hovered = resp.hovered();
+
+    if is_dragging && hovered {
+        ui.painter().rect(
+            rect,
+            Rounding::same(6.0),
+            Color32::from_rgba_unmultiplied(10, 132, 255, 60),
+            Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
+        );
+    } else if selected {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(58, 58, 62));
+    } else if hovered {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(48, 48, 52));
+    }
+
+    let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+
+    // Top row: icon + drive label
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 6.0, rect.top() + 5.0),
+        Vec2::splat(17.0),
+    );
+    if let Some(id) = tex_id {
+        p.image(
+            id,
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    let text_left = rect.left() + 30.0;
+    let label_rect = egui::Rect::from_min_max(
+        egui::pos2(text_left, rect.top() + 3.0),
+        egui::pos2((rect.right() - 6.0).max(text_left + 10.0), rect.top() + 23.0),
+    );
+    let mut lbl_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(label_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    lbl_ui.set_clip_rect(ui.clip_rect().intersect(label_rect));
+    lbl_ui.add(
+        egui::Label::new(
+            RichText::new(label)
+                .size(13.0)
+                .color(if selected {
+                    Color32::WHITE
+                } else {
+                    Color32::from_rgb(225, 225, 230)
+                }),
+        )
+        .truncate()
+        .selectable(false),
+    );
+
+    if has_space {
+        let used_bytes = total_bytes.saturating_sub(free_bytes);
+        let used_frac = (used_bytes as f32 / total_bytes as f32).clamp(0.0, 1.0);
+        let pct = (used_frac * 100.0).round() as u32;
+
+        // Bar track aligned with label
+        let bar_left = text_left;
+        let bar_right = (rect.right() - 8.0).max(bar_left + 20.0);
+        let bar_top = rect.top() + 25.0;
+        let bar_h = 5.0;
+        let track_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_left, bar_top),
+            egui::pos2(bar_right, bar_top + bar_h),
+        );
+        p.rect_filled(track_rect, Rounding::same(2.5), Color32::from_rgb(64, 64, 70));
+
+        let fill_w = (track_rect.width() * used_frac).max(if used_frac > 0.0 { 3.0 } else { 0.0 });
+        if fill_w > 0.0 {
+            let fill_color = if used_frac >= 0.90 {
+                Color32::from_rgb(235, 77, 61) // Red when >= 90% full
+            } else if used_frac >= 0.80 {
+                Color32::from_rgb(245, 166, 35) // Amber when 80-90% full
+            } else {
+                Color32::from_rgb(38, 154, 248) // Clean blue normal
+            };
+            let fill_rect = egui::Rect::from_min_size(
+                track_rect.min,
+                Vec2::new(fill_w.min(track_rect.width()), bar_h),
+            );
+            p.rect_filled(fill_rect, Rounding::same(2.5), fill_color);
+        }
+
+        // Caption below bar: e.g. "42.5 GB free of 118 GB"
+        let info_str = format!(
+            "{} free of {}",
+            format_drive_gb(free_bytes),
+            format_drive_gb(total_bytes)
+        );
+        p.text(
+            egui::pos2(bar_left, bar_top + bar_h + 3.0),
+            egui::Align2::LEFT_TOP,
+            &info_str,
+            egui::FontId::proportional(10.5),
+            Color32::from_rgb(148, 150, 158),
+        );
+
+        resp = resp.on_hover_text(format!("{label}\n{info_str} ({pct}% used)"));
+    }
+
+    (resp.clicked(), hovered, resp)
 }
 
 fn sidebar_row(
