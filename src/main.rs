@@ -1982,7 +1982,7 @@ impl FastExplorerApp {
                             };
                             let is_selected = self.selected_paths.contains(&entry.path);
                             let tex_id = self
-                                .get_or_request_icon(&entry, IconKind::LargeIcon)
+                                .get_or_request_icon(&entry, IconKind::Thumbnail)
                                 .map(|t| t.id());
 
                             let (rect, resp) = ui.allocate_exact_size(
@@ -3167,7 +3167,6 @@ impl FastExplorerApp {
         let ctx = ui.ctx();
         if ctx.input(|i| i.pointer.any_released()) {
             self.marquee_start = None;
-            return;
         }
 
         if self.marquee_start.is_none()
