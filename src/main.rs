@@ -2489,35 +2489,45 @@ impl FastExplorerApp {
                     None
                 };
 
-                let mut do_save = is_text && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
+                let mut do_save = is_text
+                    && self.ql_edit_dirty
+                    && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
 
                 egui::ScrollArea::vertical().id_salt("preview_pane_scroll").show(ui, |ui| {
                     if is_text {
-                        ui.horizontal(|ui| {
-                            let save_btn = if self.ql_edit_dirty {
-                                egui::Button::new(RichText::new("Save (Ctrl+S)").color(Color32::WHITE))
-                                    .fill(Color32::from_rgb(10, 132, 255))
-                            } else {
-                                egui::Button::new("Save")
-                            };
-                            if ui.add(save_btn).on_hover_text("Save changes (Ctrl+S)").clicked() {
-                                do_save = true;
-                            }
-                            if let Some(t) = self.ql_saved_notice {
-                                if t.elapsed() < Duration::from_secs(2) {
-                                    ui.label(
-                                        RichText::new("Saved!")
-                                            .size(12.0)
-                                            .color(Color32::from_rgb(80, 210, 120)),
-                                    );
+                        if self.ql_edit_dirty || self.ql_saved_notice.map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false) {
+                            ui.horizontal(|ui| {
+                                if self.ql_edit_dirty {
+                                    let save_btn = egui::Button::new(
+                                        RichText::new("Save (Ctrl+S)").color(Color32::WHITE),
+                                    )
+                                    .fill(Color32::from_rgb(10, 132, 255));
+                                    if ui
+                                        .add(save_btn)
+                                        .on_hover_text("Save changes (Ctrl+S)")
+                                        .clicked()
+                                    {
+                                        do_save = true;
+                                    }
                                 }
-                            }
-                        });
-                        ui.add_space(4.0);
-                        let edit = ui.add_sized(
-                            [ui.available_width().max(180.0), 260.0],
+                                if let Some(t) = self.ql_saved_notice {
+                                    if t.elapsed() < Duration::from_secs(2) {
+                                        ui.label(
+                                            RichText::new("Saved!")
+                                                .size(12.0)
+                                                .color(Color32::from_rgb(80, 210, 120)),
+                                        );
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                        }
+                        let edit = ui.add(
                             egui::TextEdit::multiline(&mut self.ql_edit_buf)
+                                .id(egui::Id::new("preview_pane_txt_edit"))
                                 .code_editor()
+                                .desired_width(f32::INFINITY)
+                                .desired_rows(14)
                                 .lock_focus(true),
                         );
                         if edit.changed() {
@@ -2628,7 +2638,9 @@ impl FastExplorerApp {
         let mut close = false;
         let mut step: isize = 0;
         let mut do_delete = false;
-        let mut do_save = is_text && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
+        let mut do_save = is_text
+            && self.ql_edit_dirty
+            && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
         let total_pdf_pages = if is_pdf {
             self.pdf_total_pages.get(&entry.path).copied().unwrap_or(1).max(1)
         } else {
@@ -2708,13 +2720,10 @@ impl FastExplorerApp {
                         if ui.button("PowerToys Peek").clicked() {
                             preview_with_peek(&entry.path);
                         }
-                        if is_text {
-                            let save_btn = if self.ql_edit_dirty {
+                        if is_text && self.ql_edit_dirty {
+                            let save_btn =
                                 egui::Button::new(RichText::new("Save (Ctrl+S)").color(Color32::WHITE))
-                                    .fill(Color32::from_rgb(10, 132, 255))
-                            } else {
-                                egui::Button::new("Save")
-                            };
+                                    .fill(Color32::from_rgb(10, 132, 255));
                             if ui.add(save_btn).on_hover_text("Save changes (Ctrl+S)").clicked() {
                                 do_save = true;
                             }
@@ -2728,10 +2737,12 @@ impl FastExplorerApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if is_text {
-                            let edit = ui.add_sized(
-                                [ui.available_width().max(200.0), ui.available_height().max(420.0)],
+                            let edit = ui.add(
                                 egui::TextEdit::multiline(&mut self.ql_edit_buf)
+                                    .id(egui::Id::new("quick_look_txt_edit"))
                                     .code_editor()
+                                    .desired_width(f32::INFINITY)
+                                    .desired_rows(24)
                                     .lock_focus(true),
                             );
                             if edit.changed() {
