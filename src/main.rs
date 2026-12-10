@@ -140,6 +140,8 @@ struct FastExplorerApp {
     type_ahead_at: Instant,
     scroll_to_selected: bool,
     last_grid_cols: usize,
+    last_scroll_y: f32,
+    last_scroll_view_h: f32,
 
     pending_select_path: Option<PathBuf>,
     folder_prefs: HashMap<String, FolderPref>,
@@ -260,6 +262,8 @@ impl FastExplorerApp {
             type_ahead_at: Instant::now(),
             scroll_to_selected: false,
             last_grid_cols: 1,
+            last_scroll_y: 0.0,
+            last_scroll_view_h: 0.0,
 
             pending_select_path: initial_select,
             folder_prefs,
@@ -1683,6 +1687,7 @@ impl FastExplorerApp {
             self.selected_paths = self.marquee_base.clone();
         }
 
+        let mut scroll_override = None;
         if self.scroll_to_selected {
             if let Some(sel) = &self.selected_path {
                 let entries = self.active_entries();
@@ -1690,16 +1695,25 @@ impl FastExplorerApp {
                     DisplayRow::Entry(idx) => entries.get(*idx).map(|e| &e.path == sel).unwrap_or(false),
                     DisplayRow::GroupHeader { .. } => false,
                 }) {
-                    ensure_row_visible(ui, "details_scroll", target_row, row_height);
+                    scroll_override = ensure_row_visible(
+                        ui,
+                        target_row,
+                        row_height,
+                        self.last_scroll_y,
+                        self.last_scroll_view_h,
+                    );
                 }
             }
             self.scroll_to_selected = false;
         }
 
-        egui::ScrollArea::vertical()
+        let mut sa = egui::ScrollArea::vertical()
             .id_salt("details_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, total, |ui, row_range| {
+            .auto_shrink([false, false]);
+        if let Some(y) = scroll_override {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let scroll_out = sa.show_rows(ui, row_height, total, |ui, row_range| {
                 let row_avail_w = ui.available_width();
                 let row_name_w = (row_avail_w - col_mod_w - col_type_w - col_size_w - divider_w * 3.0)
                     .max(min_name_w);
@@ -1970,6 +1984,8 @@ impl FastExplorerApp {
                     });
                 }
             });
+        self.last_scroll_y = scroll_out.state.offset.y;
+        self.last_scroll_view_h = scroll_out.inner_rect.height();
 
         if let Some(g) = toggle_group {
             if !self.collapsed_groups.remove(&g) {
@@ -2022,22 +2038,32 @@ impl FastExplorerApp {
             self.selected_paths = self.marquee_base.clone();
         }
 
+        let mut scroll_override = None;
         if self.scroll_to_selected {
             if let Some(sel) = &self.selected_path {
                 let entries = self.active_entries();
                 if let Some(pos) = self.filtered_indices.iter().position(|&idx| {
                     entries.get(idx).map(|e| &e.path == sel).unwrap_or(false)
                 }) {
-                    ensure_row_visible(ui, "grid_scroll", pos / cols, tile_h);
+                    scroll_override = ensure_row_visible(
+                        ui,
+                        pos / cols,
+                        tile_h,
+                        self.last_scroll_y,
+                        self.last_scroll_view_h,
+                    );
                 }
             }
             self.scroll_to_selected = false;
         }
 
-        egui::ScrollArea::vertical()
+        let mut sa = egui::ScrollArea::vertical()
             .id_salt("grid_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, tile_h, total_rows, |ui, row_range| {
+            .auto_shrink([false, false]);
+        if let Some(y) = scroll_override {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let scroll_out = sa.show_rows(ui, tile_h, total_rows, |ui, row_range| {
                 for row_idx in row_range {
                     ui.horizontal(|ui| {
                         for col in 0..cols {
@@ -2174,6 +2200,8 @@ impl FastExplorerApp {
                     });
                 }
             });
+        self.last_scroll_y = scroll_out.state.offset.y;
+        self.last_scroll_view_h = scroll_out.inner_rect.height();
 
         if let Some(dir) = open_dir {
             self.load_dir(dir, true);
@@ -2208,22 +2236,32 @@ impl FastExplorerApp {
             self.selected_paths = self.marquee_base.clone();
         }
 
+        let mut scroll_override = None;
         if self.scroll_to_selected {
             if let Some(sel) = &self.selected_path {
                 let entries = self.active_entries();
                 if let Some(pos) = self.filtered_indices.iter().position(|&idx| {
                     entries.get(idx).map(|e| &e.path == sel).unwrap_or(false)
                 }) {
-                    ensure_row_visible(ui, "tiles_scroll", pos / cols, tile_h);
+                    scroll_override = ensure_row_visible(
+                        ui,
+                        pos / cols,
+                        tile_h,
+                        self.last_scroll_y,
+                        self.last_scroll_view_h,
+                    );
                 }
             }
             self.scroll_to_selected = false;
         }
 
-        egui::ScrollArea::vertical()
+        let mut sa = egui::ScrollArea::vertical()
             .id_salt("tiles_scroll")
-            .auto_shrink([false, false])
-            .show_rows(ui, tile_h, total_rows, |ui, row_range| {
+            .auto_shrink([false, false]);
+        if let Some(y) = scroll_override {
+            sa = sa.vertical_scroll_offset(y);
+        }
+        let scroll_out = sa.show_rows(ui, tile_h, total_rows, |ui, row_range| {
                 for row_idx in row_range {
                     ui.horizontal(|ui| {
                         for col in 0..cols {
@@ -2366,6 +2404,8 @@ impl FastExplorerApp {
                     });
                 }
             });
+        self.last_scroll_y = scroll_out.state.offset.y;
+        self.last_scroll_view_h = scroll_out.inner_rect.height();
 
         if let Some(dir) = open_dir {
             self.load_dir(dir, true);
@@ -3382,20 +3422,28 @@ fn is_text_editable(path: &Path) -> bool {
     )
 }
 
-fn ensure_row_visible(ui: &mut egui::Ui, id_salt: &str, row_idx: usize, row_height: f32) {
-    let scroll_id = ui.make_persistent_id(id_salt);
-    let view_h = ui.available_height().max(1.0);
+fn ensure_row_visible(
+    ui: &egui::Ui,
+    row_idx: usize,
+    row_height: f32,
+    cur_scroll_y: f32,
+    cur_view_h: f32,
+) -> Option<f32> {
+    let view_h = if cur_view_h > 10.0 {
+        cur_view_h
+    } else {
+        ui.available_height().max(1.0)
+    };
     let row_step = row_height + ui.spacing().item_spacing.y;
     let target_top = row_idx as f32 * row_step;
     let target_bottom = target_top + row_height + 16.0;
 
-    let mut state = egui::scroll_area::State::load(ui.ctx(), scroll_id).unwrap_or_default();
-    if target_top < state.offset.y {
-        state.offset.y = target_top.max(0.0);
-        state.store(ui.ctx(), scroll_id);
-    } else if target_bottom > state.offset.y + view_h {
-        state.offset.y = (target_bottom - view_h).max(0.0);
-        state.store(ui.ctx(), scroll_id);
+    if target_top < cur_scroll_y {
+        Some(target_top.max(0.0))
+    } else if target_bottom > cur_scroll_y + view_h {
+        Some((target_bottom - view_h).max(0.0))
+    } else {
+        None
     }
 }
 
