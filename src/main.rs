@@ -104,6 +104,7 @@ struct FastExplorerApp {
     display_rows: Vec<DisplayRow>,
     view_mode: ViewMode,
     zoom_scale: f32,
+    pinch_accum: f32,
     show_preview_pane: bool,
     show_quick_look: bool,
     text_preview_cache: HashMap<PathBuf, String>,
@@ -220,6 +221,7 @@ impl FastExplorerApp {
             display_rows: Vec::new(),
             view_mode: ViewMode::Details,
             zoom_scale: 1.0,
+            pinch_accum: 1.0,
             show_preview_pane: false,
             show_quick_look: false,
             text_preview_cache: HashMap::new(),
@@ -938,12 +940,65 @@ impl FastExplorerApp {
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
         let zoom_delta = ctx.input(|i| i.zoom_delta());
         if (zoom_delta - 1.0).abs() > 0.001 {
-            self.zoom_scale = (self.zoom_scale * zoom_delta).clamp(0.55, 2.2);
+            if self.view_mode == ViewMode::Thumbnails && self.zoom_scale > 1.02 && zoom_delta < 1.0
+            {
+                self.zoom_scale = (self.zoom_scale * zoom_delta).max(1.0);
+                self.pinch_accum = 1.0;
+            } else if self.view_mode == ViewMode::Thumbnails && zoom_delta > 1.0 && self.pinch_accum >= 1.18
+            {
+                self.zoom_scale = (self.zoom_scale * zoom_delta).clamp(1.0, 1.85);
+            } else {
+                self.pinch_accum = (self.pinch_accum * zoom_delta).clamp(0.5, 2.0);
+                let mut changed_mode = false;
+                if self.pinch_accum >= 1.18 {
+                    self.view_mode = match self.view_mode {
+                        ViewMode::Details => {
+                            changed_mode = true;
+                            ViewMode::Tiles
+                        }
+                        ViewMode::Tiles => {
+                            changed_mode = true;
+                            ViewMode::Icons
+                        }
+                        ViewMode::Icons => {
+                            changed_mode = true;
+                            ViewMode::Thumbnails
+                        }
+                        ViewMode::Thumbnails => {
+                            self.zoom_scale = (self.zoom_scale * 1.12).clamp(1.0, 1.85);
+                            ViewMode::Thumbnails
+                        }
+                    };
+                    self.pinch_accum = 1.0;
+                } else if self.pinch_accum <= 0.85 {
+                    self.view_mode = match self.view_mode {
+                        ViewMode::Thumbnails => {
+                            changed_mode = true;
+                            self.zoom_scale = 1.0;
+                            ViewMode::Icons
+                        }
+                        ViewMode::Icons => {
+                            changed_mode = true;
+                            ViewMode::Tiles
+                        }
+                        ViewMode::Tiles => {
+                            changed_mode = true;
+                            ViewMode::Details
+                        }
+                        ViewMode::Details => ViewMode::Details,
+                    };
+                    self.pinch_accum = 1.0;
+                }
+                if changed_mode {
+                    self.save_current_folder_pref();
+                }
+            }
         }
 
         let input = ctx.input(|i| i.clone());
         if input.modifiers.ctrl && input.key_pressed(Key::Num0) {
             self.zoom_scale = 1.0;
+            self.pinch_accum = 1.0;
         }
 
         if input.modifiers.alt && input.key_pressed(Key::ArrowLeft) {
