@@ -896,6 +896,30 @@ impl FastExplorerApp {
         None
     }
 
+    fn ensure_text_edit_loaded(&mut self, path: &Path) {
+        if self.ql_edit_path.as_ref() != Some(&path.to_path_buf()) {
+            let txt = std::fs::read(path)
+                .map(|b| {
+                    let slice = &b[..b.len().min(512 * 1024)];
+                    String::from_utf8_lossy(slice).into_owned()
+                })
+                .unwrap_or_default();
+            self.ql_edit_path = Some(path.to_path_buf());
+            self.ql_edit_buf = txt;
+            self.ql_edit_dirty = false;
+            self.ql_saved_notice = None;
+        }
+    }
+
+    fn save_text_edit(&mut self, path: &Path) {
+        if std::fs::write(path, self.ql_edit_buf.as_bytes()).is_ok() {
+            self.ql_edit_dirty = false;
+            self.ql_saved_notice = Some(Instant::now());
+            self.text_preview_cache
+                .insert(path.to_path_buf(), self.ql_edit_buf.clone());
+        }
+    }
+
     fn get_sidebar_icon(&self, path: &Path) -> Option<&TextureHandle> {
         self.textures.get(self.mac_icon_key_for_dir(path))
     }
@@ -2454,35 +2478,51 @@ impl FastExplorerApp {
                     return;
                 };
 
-                let text_preview = if !entry.is_dir {
-                    self.get_or_load_text_preview(&entry.path)
-                } else {
-                    None
-                };
-                let tex_id = if text_preview.is_none() {
+                let is_text = !entry.is_dir && is_text_editable(&entry.path);
+                if is_text {
+                    self.ensure_text_edit_loaded(&entry.path);
+                }
+                let tex_id = if !is_text {
                     self.get_or_request_icon(&entry, IconKind::Preview)
                         .map(|t| (t.id(), t.size_vec2()))
                 } else {
                     None
                 };
 
+                let mut do_save = is_text && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(Key::S));
+
                 egui::ScrollArea::vertical().id_salt("preview_pane_scroll").show(ui, |ui| {
-                    if let Some(txt) = text_preview {
-                        egui::Frame::none()
-                            .fill(Color32::from_rgb(24, 24, 26))
-                            .rounding(Rounding::same(6.0))
-                            .inner_margin(egui::Margin::same(8.0))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(txt)
-                                            .monospace()
-                                            .size(11.5)
-                                            .color(Color32::from_rgb(220, 220, 225)),
-                                    )
-                                    .wrap(),
-                                );
-                            });
+                    if is_text {
+                        ui.horizontal(|ui| {
+                            let save_btn = if self.ql_edit_dirty {
+                                egui::Button::new(RichText::new("Save (Ctrl+S)").color(Color32::WHITE))
+                                    .fill(Color32::from_rgb(10, 132, 255))
+                            } else {
+                                egui::Button::new("Save")
+                            };
+                            if ui.add(save_btn).on_hover_text("Save changes (Ctrl+S)").clicked() {
+                                do_save = true;
+                            }
+                            if let Some(t) = self.ql_saved_notice {
+                                if t.elapsed() < Duration::from_secs(2) {
+                                    ui.label(
+                                        RichText::new("Saved!")
+                                            .size(12.0)
+                                            .color(Color32::from_rgb(80, 210, 120)),
+                                    );
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let edit = ui.add_sized(
+                            [ui.available_width().max(180.0), 260.0],
+                            egui::TextEdit::multiline(&mut self.ql_edit_buf)
+                                .code_editor()
+                                .lock_focus(true),
+                        );
+                        if edit.changed() {
+                            self.ql_edit_dirty = true;
+                        }
                     } else if let Some((id, sz)) = tex_id {
                         let max_w = ui.available_width().min(260.0).max(10.0);
                         let scale = (max_w / sz.x.max(1.0)).min(220.0 / sz.y.max(1.0)).min(1.0).max(0.01);
@@ -2542,6 +2582,9 @@ impl FastExplorerApp {
                         }
                     });
                 });
+                if do_save && is_text {
+                    self.save_text_edit(&entry.path);
+                }
             });
     }
 
@@ -2568,19 +2611,8 @@ impl FastExplorerApp {
         let is_text = !entry.is_dir && is_text_editable(&entry.path);
 
         if is_text {
-            if self.ql_edit_path.as_ref() != Some(&entry.path) {
-                let txt = std::fs::read(&entry.path)
-                    .map(|b| {
-                        let slice = &b[..b.len().min(512 * 1024)];
-                        String::from_utf8_lossy(slice).into_owned()
-                    })
-                    .unwrap_or_default();
-                self.ql_edit_path = Some(entry.path.clone());
-                self.ql_edit_buf = txt;
-                self.ql_edit_dirty = false;
-                self.ql_saved_notice = None;
-            }
-        } else if self.ql_edit_path.is_some() {
+            self.ensure_text_edit_loaded(&entry.path);
+        } else if self.ql_edit_path.is_some() && !self.show_preview_pane {
             self.ql_edit_path = None;
             self.ql_edit_buf.clear();
             self.ql_edit_dirty = false;
@@ -2761,12 +2793,7 @@ impl FastExplorerApp {
             });
 
         if do_save && is_text {
-            if std::fs::write(&entry.path, self.ql_edit_buf.as_bytes()).is_ok() {
-                self.ql_edit_dirty = false;
-                self.ql_saved_notice = Some(Instant::now());
-                self.text_preview_cache
-                    .insert(entry.path.clone(), self.ql_edit_buf.clone());
-            }
+            self.save_text_edit(&entry.path);
         }
         if close {
             self.show_quick_look = false;
@@ -3794,7 +3821,36 @@ fn parse_startup_target() -> (PathBuf, Option<PathBuf>) {
     (fallback, None)
 }
 
+#[repr(C)]
+struct ExceptionRecord {
+    exception_code: u32,
+}
+#[repr(C)]
+struct ExceptionPointers {
+    exception_record: *const ExceptionRecord,
+}
+extern "system" fn seh_crash_handler(info: *const ExceptionPointers) -> i32 {
+    let code = unsafe {
+        if !info.is_null() && !(*info).exception_record.is_null() {
+            (*(*info).exception_record).exception_code
+        } else {
+            0
+        }
+    };
+    let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
+    let _ = std::fs::write(log_path, format!("SEH exception code: 0x{code:08X}\n"));
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
 fn main() -> eframe::Result<()> {
+    extern "system" {
+        fn SetUnhandledExceptionFilter(
+            filter: Option<extern "system" fn(*const ExceptionPointers) -> i32>,
+        ) -> usize;
+    }
+    unsafe {
+        SetUnhandledExceptionFilter(Some(seh_crash_handler));
+    }
     std::panic::set_hook(Box::new(|info| {
         let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
         let _ = std::fs::write(log_path, format!("{info}\n"));
