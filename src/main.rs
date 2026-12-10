@@ -47,6 +47,14 @@ enum GroupBy {
     Size,
 }
 
+#[derive(Clone, Copy)]
+struct FolderPref {
+    sort_col: SortCol,
+    sort_dir: SortDir,
+    view_mode: ViewMode,
+    group_by: GroupBy,
+}
+
 #[derive(Clone)]
 enum DisplayRow {
     GroupHeader { title: String, count: usize },
@@ -123,6 +131,9 @@ struct FastExplorerApp {
     type_ahead_at: Instant,
     scroll_to_selected: bool,
 
+    pending_select_path: Option<PathBuf>,
+    folder_prefs: HashMap<String, FolderPref>,
+
     // Clipboard & background refresh
     clipboard_paths: Vec<PathBuf>,
     clipboard_cut: bool,
@@ -147,7 +158,7 @@ struct FastExplorerApp {
 }
 
 impl FastExplorerApp {
-    fn new(cc: &eframe::CreationContext<'_>, initial_path: PathBuf) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial_path: PathBuf, initial_select: Option<PathBuf>) -> Self {
         Self::apply_fluent_dark_theme(&cc.egui_ctx);
 
         let (dir_tx, dir_worker_rx) = unbounded();
@@ -167,6 +178,7 @@ impl FastExplorerApp {
         );
         let (bg_refresh_tx, bg_refresh_rx) = unbounded();
         let has_notepad_pp = find_notepad_pp().is_some();
+        let folder_prefs = load_folder_prefs();
 
         let pinned_places = get_known_folders();
         let custom_pins = load_custom_pins();
@@ -228,6 +240,9 @@ impl FastExplorerApp {
             type_ahead_buf: String::new(),
             type_ahead_at: Instant::now(),
             scroll_to_selected: false,
+
+            pending_select_path: initial_select,
+            folder_prefs,
 
             clipboard_paths: Vec::new(),
             clipboard_cut: false,
@@ -309,10 +324,38 @@ impl FastExplorerApp {
         self.loading = true;
         self.dir_seq += 1;
 
+        let key = path.to_string_lossy().to_lowercase();
+        if let Some(pref) = self.folder_prefs.get(&key).copied() {
+            self.sort_col = pref.sort_col;
+            self.sort_dir = pref.sort_dir;
+            self.view_mode = pref.view_mode;
+            self.group_by = pref.group_by;
+        } else {
+            self.sort_col = SortCol::Name;
+            self.sort_dir = SortDir::Asc;
+            self.view_mode = ViewMode::Details;
+            self.group_by = GroupBy::None;
+        }
+        self.collapsed_groups.clear();
+
         let _ = self.dir_tx.send(LoadDirReq {
             seq: self.dir_seq,
             path,
         });
+    }
+
+    fn save_current_folder_pref(&mut self) {
+        let key = self.current_path.to_string_lossy().to_lowercase();
+        self.folder_prefs.insert(
+            key,
+            FolderPref {
+                sort_col: self.sort_col,
+                sort_dir: self.sort_dir,
+                view_mode: self.view_mode,
+                group_by: self.group_by,
+            },
+        );
+        save_folder_prefs(&self.folder_prefs);
     }
 
     fn navigate_back(&mut self) {
@@ -444,6 +487,7 @@ impl FastExplorerApp {
         } else {
             sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
             self.filtered_indices = (0..self.all_entries.len()).collect();
+            self.save_current_folder_pref();
         }
         self.rebuild_display_rows();
     }
@@ -458,6 +502,10 @@ impl FastExplorerApp {
                 if !self.is_searching() {
                     self.filtered_indices = (0..self.all_entries.len()).collect();
                     self.rebuild_display_rows();
+                }
+                if let Some(target_file) = self.pending_select_path.take() {
+                    self.select_single(target_file);
+                    self.scroll_to_selected = true;
                 }
             }
         }
@@ -1091,15 +1139,19 @@ impl FastExplorerApp {
                     // View mode toggles
                     if ui.selectable_label(self.view_mode == ViewMode::Details, "☰ Details").clicked() {
                         self.view_mode = ViewMode::Details;
+                        self.save_current_folder_pref();
                     }
                     if ui.selectable_label(self.view_mode == ViewMode::Icons, "⊞ Icons").clicked() {
                         self.view_mode = ViewMode::Icons;
+                        self.save_current_folder_pref();
                     }
                     if ui.selectable_label(self.view_mode == ViewMode::Thumbnails, "🖼 Thumbnails").clicked() {
                         self.view_mode = ViewMode::Thumbnails;
+                        self.save_current_folder_pref();
                     }
                     if ui.selectable_label(self.view_mode == ViewMode::Tiles, "▦ Tiles").clicked() {
                         self.view_mode = ViewMode::Tiles;
+                        self.save_current_folder_pref();
                     }
                     let group_label = match self.group_by {
                         GroupBy::None => "Group: None",
@@ -1120,6 +1172,7 @@ impl FastExplorerApp {
                             if ui.selectable_label(self.group_by == g, label).clicked() {
                                 self.group_by = g;
                                 self.collapsed_groups.clear();
+                                self.save_current_folder_pref();
                                 self.rebuild_display_rows();
                                 ui.close_menu();
                             }
@@ -3276,18 +3329,146 @@ fn save_custom_pins(pins: &[PathBuf]) {
     let _ = std::fs::write(cfg, body);
 }
 
+fn folder_prefs_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("FastExplorer").join("folder_prefs.txt"))
+}
+
+fn load_folder_prefs() -> HashMap<String, FolderPref> {
+    let mut map = HashMap::new();
+    let Some(cfg) = folder_prefs_path() else {
+        return map;
+    };
+    let Ok(content) = std::fs::read_to_string(cfg) else {
+        return map;
+    };
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != 5 {
+            continue;
+        }
+        let sort_col = match parts[1] {
+            "modified" => SortCol::Modified,
+            "type" => SortCol::Type,
+            "size" => SortCol::Size,
+            _ => SortCol::Name,
+        };
+        let sort_dir = match parts[2] {
+            "desc" => SortDir::Desc,
+            _ => SortDir::Asc,
+        };
+        let view_mode = match parts[3] {
+            "icons" => ViewMode::Icons,
+            "thumbnails" => ViewMode::Thumbnails,
+            "tiles" => ViewMode::Tiles,
+            _ => ViewMode::Details,
+        };
+        let group_by = match parts[4] {
+            "name" => GroupBy::Name,
+            "modified" => GroupBy::DateModified,
+            "type" => GroupBy::Type,
+            "size" => GroupBy::Size,
+            _ => GroupBy::None,
+        };
+        map.insert(
+            parts[0].to_string(),
+            FolderPref {
+                sort_col,
+                sort_dir,
+                view_mode,
+                group_by,
+            },
+        );
+    }
+    map
+}
+
+fn save_folder_prefs(map: &HashMap<String, FolderPref>) {
+    let Some(cfg) = folder_prefs_path() else {
+        return;
+    };
+    if let Some(parent) = cfg.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = String::new();
+    for (k, v) in map {
+        let sc = match v.sort_col {
+            SortCol::Name => "name",
+            SortCol::Modified => "modified",
+            SortCol::Type => "type",
+            SortCol::Size => "size",
+        };
+        let sd = match v.sort_dir {
+            SortDir::Asc => "asc",
+            SortDir::Desc => "desc",
+        };
+        let vm = match v.view_mode {
+            ViewMode::Details => "details",
+            ViewMode::Icons => "icons",
+            ViewMode::Thumbnails => "thumbnails",
+            ViewMode::Tiles => "tiles",
+        };
+        let gb = match v.group_by {
+            GroupBy::None => "none",
+            GroupBy::Name => "name",
+            GroupBy::DateModified => "modified",
+            GroupBy::Type => "type",
+            GroupBy::Size => "size",
+        };
+        out.push_str(&format!("{k}\t{sc}\t{sd}\t{vm}\t{gb}\n"));
+    }
+    let _ = std::fs::write(cfg, out);
+}
+
+fn parse_startup_target() -> (PathBuf, Option<PathBuf>) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw_target: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].trim();
+        let lower = a.to_lowercase();
+        if let Some(rest) = lower.strip_prefix("/select,") {
+            let orig_rest = &a[a.len() - rest.len()..];
+            raw_target = Some(orig_rest.trim_matches('"').to_string());
+            break;
+        } else if lower == "/select" && i + 1 < args.len() {
+            raw_target = Some(args[i + 1].trim_matches('"').to_string());
+            break;
+        } else if !a.starts_with('/') && !a.starts_with('-') {
+            raw_target = Some(a.trim_matches('"').to_string());
+            break;
+        }
+        i += 1;
+    }
+
+    if let Some(t) = raw_target {
+        let p = PathBuf::from(&t);
+        if p.is_file() {
+            let dir = p
+                .parent()
+                .map(|d| d.to_path_buf())
+                .unwrap_or_else(|| PathBuf::from("C:\\"));
+            return (dir, Some(p));
+        }
+        if p.is_dir() {
+            return (p, None);
+        }
+    }
+
+    let fallback = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:\\"));
+    (fallback, None)
+}
+
 fn main() -> eframe::Result<()> {
     std::panic::set_hook(Box::new(|info| {
         let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
         let _ = std::fs::write(log_path, format!("{info}\n"));
     }));
 
-    let initial_path = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir())
-        .or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("C:\\"));
+    let (initial_path, initial_select) = parse_startup_target();
 
     let icon = egui::IconData {
         rgba: include_bytes!("../assets/app_icon_64.rgba").to_vec(),
@@ -3306,7 +3487,7 @@ fn main() -> eframe::Result<()> {
     let res = eframe::run_native(
         "Fast Explorer",
         options,
-        Box::new(move |cc| Ok(Box::new(FastExplorerApp::new(cc, initial_path)))),
+        Box::new(move |cc| Ok(Box::new(FastExplorerApp::new(cc, initial_path, initial_select)))),
     );
     if let Err(ref err) = res {
         let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
