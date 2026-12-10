@@ -103,6 +103,7 @@ struct FastExplorerApp {
     collapsed_groups: HashSet<String>,
     display_rows: Vec<DisplayRow>,
     view_mode: ViewMode,
+    show_hidden: bool,
     zoom_scale: f32,
     pinch_accum: f32,
     show_preview_pane: bool,
@@ -220,6 +221,7 @@ impl FastExplorerApp {
             collapsed_groups: HashSet::new(),
             display_rows: Vec::new(),
             view_mode: ViewMode::Details,
+            show_hidden: false,
             zoom_scale: 1.0,
             pinch_accum: 1.0,
             show_preview_pane: false,
@@ -398,12 +400,23 @@ impl FastExplorerApp {
         }
     }
 
+    fn rebuild_filtered_indices(&mut self) {
+        let show_hidden = self.show_hidden;
+        let entries = self.active_entries();
+        self.filtered_indices = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| show_hidden || !e.is_hidden)
+            .map(|(i, _)| i)
+            .collect();
+    }
+
     fn rebuild_filter(&mut self) {
         let q = self.search_query.trim().to_string();
         if q.is_empty() {
             self.search_results.clear();
             self.search_total_matches = 0;
-            self.filtered_indices = (0..self.all_entries.len()).collect();
+            self.rebuild_filtered_indices();
             self.rebuild_display_rows();
         } else {
             self.filtered_indices = (0..self.search_results.len()).collect();
@@ -484,10 +497,10 @@ impl FastExplorerApp {
         }
         if self.is_searching() {
             sort_entries(&mut self.search_results, self.sort_col, self.sort_dir);
-            self.filtered_indices = (0..self.search_results.len()).collect();
+            self.rebuild_filtered_indices();
         } else {
             sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
-            self.filtered_indices = (0..self.all_entries.len()).collect();
+            self.rebuild_filtered_indices();
             self.save_current_folder_pref();
         }
         self.rebuild_display_rows();
@@ -501,7 +514,7 @@ impl FastExplorerApp {
                 self.all_entries = resp.entries;
                 sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
                 if !self.is_searching() {
-                    self.filtered_indices = (0..self.all_entries.len()).collect();
+                    self.rebuild_filtered_indices();
                     self.rebuild_display_rows();
                 }
                 if let Some(target_file) = self.pending_select_path.take() {
@@ -515,7 +528,7 @@ impl FastExplorerApp {
             if resp.seq == self.search_seq && self.is_searching() {
                 self.search_results = resp.entries;
                 self.search_total_matches = resp.total_matches;
-                self.filtered_indices = (0..self.search_results.len()).collect();
+                self.rebuild_filtered_indices();
                 self.rebuild_display_rows();
             }
         }
@@ -919,7 +932,7 @@ impl FastExplorerApp {
         self.all_entries.retain(|e| !deleted_set.contains(&e.path));
         self.search_results.retain(|e| !deleted_set.contains(&e.path));
         self.selected_paths.clear();
-        self.filtered_indices = (0..self.active_entries().len()).collect();
+        self.rebuild_filtered_indices();
         self.rebuild_display_rows();
 
         let entries = self.active_entries();
@@ -1178,7 +1191,7 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 695.0).max(100.0);
+                    let avail = (ui.available_width() - 525.0).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -1222,23 +1235,33 @@ impl FastExplorerApp {
                         }
                     }
 
-                    // View mode toggles
-                    if ui.selectable_label(self.view_mode == ViewMode::Details, "☰ Details").clicked() {
-                        self.view_mode = ViewMode::Details;
-                        self.save_current_folder_pref();
-                    }
-                    if ui.selectable_label(self.view_mode == ViewMode::Icons, "⊞ Icons").clicked() {
-                        self.view_mode = ViewMode::Icons;
-                        self.save_current_folder_pref();
-                    }
-                    if ui.selectable_label(self.view_mode == ViewMode::Thumbnails, "🖼 Thumbnails").clicked() {
-                        self.view_mode = ViewMode::Thumbnails;
-                        self.save_current_folder_pref();
-                    }
-                    if ui.selectable_label(self.view_mode == ViewMode::Tiles, "▦ Tiles").clicked() {
-                        self.view_mode = ViewMode::Tiles;
-                        self.save_current_folder_pref();
-                    }
+                    // Dedicated View menu (Details, Tiles, Icons, Thumbnails + Show hidden items)
+                    let view_label = match self.view_mode {
+                        ViewMode::Details => "View: Details",
+                        ViewMode::Tiles => "View: Tiles",
+                        ViewMode::Icons => "View: Icons",
+                        ViewMode::Thumbnails => "View: Thumbnails",
+                    };
+                    ui.menu_button(view_label, |ui| {
+                        let modes = [
+                            (ViewMode::Details, "Details"),
+                            (ViewMode::Tiles, "Tiles"),
+                            (ViewMode::Icons, "Icons"),
+                            (ViewMode::Thumbnails, "Thumbnails"),
+                        ];
+                        for (m, label) in modes {
+                            if ui.selectable_label(self.view_mode == m, label).clicked() {
+                                self.view_mode = m;
+                                self.save_current_folder_pref();
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.checkbox(&mut self.show_hidden, "Show hidden items").changed() {
+                            self.rebuild_filtered_indices();
+                            self.rebuild_display_rows();
+                        }
+                    });
                     let group_label = match self.group_by {
                         GroupBy::None => "Group: None",
                         GroupBy::Name => "Group: Name",
@@ -1709,6 +1732,8 @@ impl FastExplorerApp {
                     let is_cut = self.clipboard_cut && self.clipboard_paths.contains(&entry.path);
                     let primary_color = if is_cut {
                         Color32::from_rgba_unmultiplied(235, 235, 240, 110)
+                    } else if entry.is_hidden {
+                        Color32::from_rgba_unmultiplied(235, 235, 240, 165)
                     } else if is_selected {
                         Color32::WHITE
                     } else {

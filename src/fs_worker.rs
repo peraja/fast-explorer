@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -30,6 +31,7 @@ pub struct FileEntry {
     pub name_lower: String,
     pub path: PathBuf,
     pub is_dir: bool,
+    pub is_hidden: bool,
     pub size: u64,
     pub modified_secs: i64,
     pub type_name: String,
@@ -90,6 +92,10 @@ pub fn spawn_dir_worker(
                         let name_lower = name.to_lowercase();
                         let meta = item.metadata().ok();
                         let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                        let is_hidden = meta
+                            .as_ref()
+                            .map(|m| (m.file_attributes() & (0x2 | 0x4)) != 0)
+                            .unwrap_or(false);
                         let size = if is_dir {
                             0
                         } else {
@@ -141,6 +147,7 @@ pub fn spawn_dir_worker(
                             name_lower,
                             path,
                             is_dir,
+                            is_hidden,
                             size,
                             modified_secs,
                             type_name,

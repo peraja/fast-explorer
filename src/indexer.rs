@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -16,6 +17,7 @@ pub struct IndexedItem {
     pub path: PathBuf,
     pub path_lower: String,
     pub is_dir: bool,
+    pub is_hidden: bool,
     pub size: u64,
     pub modified_secs: i64,
 }
@@ -141,6 +143,10 @@ pub fn spawn_indexer_and_search(
                             }
 
                             let meta = item.metadata().ok();
+                            let is_hidden = meta
+                                .as_ref()
+                                .map(|m| (m.file_attributes() & (0x2 | 0x4)) != 0)
+                                .unwrap_or(false);
                             let size = if is_dir {
                                 0
                             } else {
@@ -160,6 +166,7 @@ pub fn spawn_indexer_and_search(
                                 path,
                                 path_lower,
                                 is_dir,
+                                is_hidden,
                                 size,
                                 modified_secs,
                             });
@@ -305,6 +312,7 @@ pub fn spawn_indexer_and_search(
                     name_lower: item.name_lower.clone(),
                     path: item.path.clone(),
                     is_dir: item.is_dir,
+                    is_hidden: item.is_hidden,
                     size: item.size,
                     modified_secs: item.modified_secs,
                     type_name,
