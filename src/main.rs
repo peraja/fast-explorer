@@ -3536,6 +3536,10 @@ impl FastExplorerApp {
 
     fn update_marquee_selection(&mut self, ui: &egui::Ui, view_rect: egui::Rect, scroll_id_salt: &str) {
         let ctx = ui.ctx();
+        if self.show_quick_look || self.bg_menu_pos.is_some() || ctx.memory(|m| m.any_popup_open()) {
+            self.marquee_start = None;
+            return;
+        }
         if ctx.input(|i| i.pointer.any_released()) {
             self.marquee_start = None;
         }
@@ -3543,6 +3547,7 @@ impl FastExplorerApp {
         if self.marquee_start.is_none()
             && self.dragging_paths.is_empty()
             && !self.marquee_any_item_hovered
+            && ui.rect_contains_pointer(view_rect)
             && ctx.input(|i| i.pointer.primary_pressed())
         {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
@@ -3595,6 +3600,7 @@ impl FastExplorerApp {
         // Empty-space background context menu trigger (works anywhere on empty space)
         if !self.marquee_any_item_hovered
             && self.dragging_paths.is_empty()
+            && ui.rect_contains_pointer(view_rect)
             && ctx.input(|i| i.pointer.secondary_clicked())
         {
             if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
