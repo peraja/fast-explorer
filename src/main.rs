@@ -1800,15 +1800,13 @@ impl FastExplorerApp {
                             self.selected_path = Some(entry.path.clone());
                         }
                     }
-                    let drag_in_name_col = resp
-                        .interact_pointer_pos()
+                    let pointer_pos = ui.input(|i| {
+                        i.pointer.interact_pos().or_else(|| i.pointer.hover_pos())
+                    });
+                    let pointer_in_name = pointer_pos
                         .map(|p| p.x <= name_hit_right)
-                        .unwrap_or(true);
-                    if resp.hovered()
-                        && (drag_in_name_col
-                            || is_selected
-                            || ui.input(|i| i.pointer.secondary_down()))
-                    {
+                        .unwrap_or(false);
+                    if resp.hovered() && (pointer_in_name || is_selected) {
                         self.marquee_any_item_hovered = true;
                     }
                     let is_drop_target = !self.dragging_paths.is_empty()
@@ -1819,7 +1817,7 @@ impl FastExplorerApp {
                         self.drop_target_dir = Some(entry.path.clone());
                     }
                     if resp.drag_started() && self.marquee_start.is_none() {
-                        if drag_in_name_col || is_selected {
+                        if pointer_in_name || is_selected {
                             if !self.selected_paths.contains(&entry.path) {
                                 self.select_single(entry.path.clone());
                             }
@@ -1972,22 +1970,26 @@ impl FastExplorerApp {
                         }
                     }
 
-                    resp.context_menu(|ui| {
-                        let is_pinned = entry.is_dir && self.is_custom_pinned(&entry.path);
-                        let is_builtin_pin =
-                            entry.is_dir && self.pinned_places.iter().any(|p| p.path == entry.path);
-                        if let Some(act) = show_item_context_menu(
-                            ui,
-                            &entry,
-                            self.has_notepad_pp,
-                            !self.clipboard_paths.is_empty(),
-                            self.is_searching(),
-                            is_pinned,
-                            is_builtin_pin,
-                        ) {
-                            context_action = Some(act);
-                        }
-                    });
+                    if resp.secondary_clicked() && !pointer_in_name {
+                        self.bg_menu_pos = resp.interact_pointer_pos();
+                    } else if pointer_in_name || resp.context_menu_opened() {
+                        resp.context_menu(|ui| {
+                            let is_pinned = entry.is_dir && self.is_custom_pinned(&entry.path);
+                            let is_builtin_pin = entry.is_dir
+                                && self.pinned_places.iter().any(|p| p.path == entry.path);
+                            if let Some(act) = show_item_context_menu(
+                                ui,
+                                &entry,
+                                self.has_notepad_pp,
+                                !self.clipboard_paths.is_empty(),
+                                self.is_searching(),
+                                is_pinned,
+                                is_builtin_pin,
+                            ) {
+                                context_action = Some(act);
+                            }
+                        });
+                    }
                 }
             });
         self.last_scroll_y = scroll_out.state.offset.y;
