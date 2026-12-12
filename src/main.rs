@@ -26,8 +26,9 @@ use shell_win::{
     compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files, get_drives,
     get_known_folders, is_archive_path, is_image_path, is_vk_down, move_many_to_recycle_bin,
     open_in_notepad_pp, open_in_terminal, open_in_windows_explorer, open_with_dialog,
-    open_with_shell, preview_with_peek, set_clipboard_files, set_desktop_background,
-    show_properties_dialog, start_os_files_drag, transfer_items_with_shell, SidebarPlace,
+    open_with_shell, permanently_delete_many, preview_with_peek, set_clipboard_files,
+    set_desktop_background, show_properties_dialog, start_os_files_drag,
+    transfer_items_with_shell, SidebarPlace,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1024,7 +1025,7 @@ impl FastExplorerApp {
         }
     }
 
-    fn delete_selected_and_advance(&mut self) {
+    fn delete_selected_and_advance(&mut self, permanent: bool) {
         let targets: Vec<PathBuf> = if !self.selected_paths.is_empty() && !self.show_quick_look {
             self.selected_paths.iter().cloned().collect()
         } else if let Some(sel) = self.selected_path.clone() {
@@ -1040,7 +1041,12 @@ impl FastExplorerApp {
                 .position(|&idx| entries.get(idx).map(|e| &e.path == sel).unwrap_or(false))
         });
 
-        if !move_many_to_recycle_bin(&targets) {
+        let ok = if permanent {
+            permanently_delete_many(&targets)
+        } else {
+            move_many_to_recycle_bin(&targets)
+        };
+        if !ok {
             return;
         }
 
@@ -1219,7 +1225,7 @@ impl FastExplorerApp {
             }
         }
         if input.key_pressed(Key::Delete) && self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
-            self.delete_selected_and_advance();
+            self.delete_selected_and_advance(input.modifiers.shift);
         }
         if input.key_pressed(Key::Backspace)
             && self.renaming_path.is_none()
@@ -2525,7 +2531,7 @@ impl FastExplorerApp {
             }
             ContextAction::Delete(p) => {
                 if self.selected_path.as_ref() == Some(&p) {
-                    self.delete_selected_and_advance();
+                    self.delete_selected_and_advance(ctx.input(|i| i.modifiers.shift));
                 } else if move_many_to_recycle_bin(&[p]) {
                     self.refresh();
                 }
@@ -2895,7 +2901,7 @@ impl FastExplorerApp {
         if close {
             self.show_quick_look = false;
         } else if do_delete {
-            self.delete_selected_and_advance();
+            self.delete_selected_and_advance(ctx.input(|i| i.modifiers.shift));
         } else if step != 0 {
             self.step_selection(step, false);
         }

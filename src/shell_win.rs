@@ -378,7 +378,7 @@ pub fn open_in_windows_explorer(path: &Path) {
     }
 }
 
-pub fn move_many_to_recycle_bin(paths: &[PathBuf]) -> bool {
+fn delete_many_with_shell(paths: &[PathBuf], permanent: bool) -> bool {
     if paths.is_empty() {
         return false;
     }
@@ -389,12 +389,21 @@ pub fn move_many_to_recycle_bin(paths: &[PathBuf]) -> bool {
     }
     wide.push(0);
 
+    let (hwnd, f_flags) = if permanent {
+        (unsafe { GetForegroundWindow() }, 0u16)
+    } else {
+        (
+            HWND::default(),
+            (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0) as u16,
+        )
+    };
+
     let mut op = SHFILEOPSTRUCTW {
-        hwnd: HWND::default(),
+        hwnd,
         wFunc: FO_DELETE,
         pFrom: PCWSTR(wide.as_ptr()),
         pTo: PCWSTR::null(),
-        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0) as u16,
+        fFlags: f_flags,
         fAnyOperationsAborted: false.into(),
         hNameMappings: std::ptr::null_mut(),
         lpszProgressTitle: PCWSTR::null(),
@@ -402,6 +411,14 @@ pub fn move_many_to_recycle_bin(paths: &[PathBuf]) -> bool {
 
     let res = unsafe { SHFileOperationW(&mut op) };
     res == 0 && !op.fAnyOperationsAborted.as_bool()
+}
+
+pub fn move_many_to_recycle_bin(paths: &[PathBuf]) -> bool {
+    delete_many_with_shell(paths, false)
+}
+
+pub fn permanently_delete_many(paths: &[PathBuf]) -> bool {
+    delete_many_with_shell(paths, true)
 }
 
 pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool) -> bool {
