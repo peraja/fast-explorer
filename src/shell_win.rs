@@ -961,7 +961,7 @@ pub fn apply_window_backdrop(light_mode: bool) {
         }
         let dark: u32 = if light_mode { 0 } else { 1 };
         let _ = DwmSetWindowAttribute(hwnd, 20, &dark, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
-        let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW (Windows 11 Acrylic blur)
+        let backdrop: u32 = 2; // DWMSBT_MAINWINDOW (Mica: soft wallpaper blur without showing windows behind)
         let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop, 4); // DWMWA_SYSTEMBACKDROP_TYPE
         let margins = Margins {
             cx_left: -1,

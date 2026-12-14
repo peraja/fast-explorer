@@ -63,16 +63,16 @@ impl ThemeColors {
         if light {
             Self {
                 light: true,
-                top_bar_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 165),
-                top_bar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 18),
-                sidebar_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 150),
-                sidebar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 16),
-                outer_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 130),
-                card_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 234),
+                top_bar_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 224),
+                top_bar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 20),
+                sidebar_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 220),
+                sidebar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 18),
+                outer_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 212),
+                card_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 250),
                 card_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 22),
-                header_fill: Color32::from_rgba_unmultiplied(248, 249, 252, 235),
-                status_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 170),
-                preview_fill: Color32::from_rgba_unmultiplied(250, 251, 254, 224),
+                header_fill: Color32::from_rgba_unmultiplied(248, 249, 252, 248),
+                status_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 226),
+                preview_fill: Color32::from_rgba_unmultiplied(250, 251, 254, 244),
                 text_primary: Color32::from_rgb(24, 24, 28),
                 text_secondary: Color32::from_rgb(98, 106, 120),
                 text_muted: Color32::from_rgb(120, 128, 142),
@@ -81,24 +81,24 @@ impl ThemeColors {
                 row_selected_text: Color32::from_rgb(15, 23, 42),
                 row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 12),
                 row_zebra: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
-                sidebar_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 220),
-                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 135),
-                modal_fill: Color32::from_rgba_unmultiplied(252, 252, 254, 245),
+                sidebar_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 238),
+                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 165),
+                modal_fill: Color32::from_rgba_unmultiplied(252, 252, 254, 250),
                 modal_stroke: Color32::from_rgb(214, 218, 226),
             }
         } else {
             Self {
                 light: false,
-                top_bar_fill: Color32::from_rgba_unmultiplied(38, 38, 42, 195),
+                top_bar_fill: Color32::from_rgba_unmultiplied(38, 38, 42, 226),
                 top_bar_stroke: Color32::from_rgb(58, 58, 60),
-                sidebar_fill: Color32::from_rgba_unmultiplied(34, 34, 38, 185),
+                sidebar_fill: Color32::from_rgba_unmultiplied(34, 34, 38, 222),
                 sidebar_stroke: Color32::from_rgb(54, 54, 56),
-                outer_fill: Color32::from_rgba_unmultiplied(28, 28, 32, 180),
-                card_fill: Color32::from_rgba_unmultiplied(32, 32, 35, 235),
+                outer_fill: Color32::from_rgba_unmultiplied(28, 28, 32, 218),
+                card_fill: Color32::from_rgba_unmultiplied(32, 32, 35, 248),
                 card_stroke: Color32::from_rgb(54, 54, 58),
                 header_fill: Color32::from_rgb(36, 36, 38),
-                status_fill: Color32::from_rgba_unmultiplied(36, 36, 40, 195),
-                preview_fill: Color32::from_rgba_unmultiplied(36, 36, 38, 230),
+                status_fill: Color32::from_rgba_unmultiplied(36, 36, 40, 226),
+                preview_fill: Color32::from_rgba_unmultiplied(36, 36, 38, 244),
                 text_primary: Color32::from_rgb(235, 235, 240),
                 text_secondary: Color32::from_rgb(152, 152, 158),
                 text_muted: Color32::from_rgb(142, 142, 147),
@@ -1455,7 +1455,7 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 525.0).max(100.0);
+                    let avail = (ui.available_width() - 560.0).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -1565,6 +1565,18 @@ impl FastExplorerApp {
                         .clicked()
                     {
                         self.show_preview_pane = !self.show_preview_pane;
+                    }
+                    if icon_theme_button(ui, self.light_mode)
+                        .on_hover_text(if self.light_mode {
+                            "Mode Terang (klik untuk Mode Gelap)"
+                        } else {
+                            "Mode Gelap (klik untuk Mode Terang)"
+                        })
+                        .clicked()
+                    {
+                        self.light_mode = !self.light_mode;
+                        self.sync_visuals(ui.ctx());
+                        apply_window_backdrop(self.light_mode);
                     }
                 });
             });
@@ -3528,6 +3540,48 @@ fn draw_cell_text(
     ui.painter()
         .with_clip_rect(rect)
         .galley(egui::pos2(x, y), galley, color);
+}
+
+fn icon_theme_button(ui: &mut egui::Ui, light_mode: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
+    if resp.hovered() {
+        let bg = if light_mode {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 16)
+        } else {
+            Color32::from_rgb(66, 66, 72)
+        };
+        ui.painter().rect_filled(rect, Rounding::same(5.0), bg);
+    }
+    let p = ui.painter();
+    let c = rect.center();
+    if light_mode {
+        // Sun icon (warm amber)
+        let sun_col = Color32::from_rgb(235, 145, 15);
+        p.circle_filled(c, 4.2, sun_col);
+        let stroke = Stroke::new(1.5_f32, sun_col);
+        for i in 0..8 {
+            let ang = (i as f32) * std::f32::consts::FRAC_PI_4;
+            let (s, co) = ang.sin_cos();
+            p.line_segment(
+                [
+                    egui::pos2(c.x + co * 6.2, c.y + s * 6.2),
+                    egui::pos2(c.x + co * 8.4, c.y + s * 8.4),
+                ],
+                stroke,
+            );
+        }
+    } else {
+        // Crescent moon icon (cool soft silver-blue)
+        let moon_col = Color32::from_rgb(210, 222, 245);
+        let cut_col = if resp.hovered() {
+            Color32::from_rgb(66, 66, 72)
+        } else {
+            Color32::from_rgb(38, 38, 42)
+        };
+        p.circle_filled(egui::pos2(c.x - 0.5, c.y), 6.5, moon_col);
+        p.circle_filled(egui::pos2(c.x + 2.8, c.y - 2.0), 5.4, cut_col);
+    }
+    resp
 }
 
 fn icon_close_button(ui: &mut egui::Ui) -> egui::Response {
