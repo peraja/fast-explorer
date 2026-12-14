@@ -23,13 +23,98 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files, get_drives,
-    get_known_folders, is_archive_path, is_image_path, is_vk_down, move_many_to_recycle_bin,
-    open_in_notepad_pp, open_in_terminal, open_in_windows_explorer, open_with_dialog,
-    open_with_shell, permanently_delete_many, preview_with_peek, set_clipboard_files,
-    set_desktop_background, show_properties_dialog, start_os_files_drag,
+    apply_window_backdrop, compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files,
+    get_drives, get_known_folders, is_archive_path, is_image_path, is_vk_down,
+    move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal, open_in_windows_explorer,
+    open_with_dialog, open_with_shell, permanently_delete_many, preview_with_peek,
+    set_clipboard_files, set_desktop_background, show_properties_dialog, start_os_files_drag,
     transfer_items_with_shell, SidebarPlace,
 };
+
+#[derive(Clone, Copy)]
+struct ThemeColors {
+    light: bool,
+    top_bar_fill: Color32,
+    top_bar_stroke: Color32,
+    sidebar_fill: Color32,
+    sidebar_stroke: Color32,
+    outer_fill: Color32,
+    card_fill: Color32,
+    card_stroke: Color32,
+    header_fill: Color32,
+    status_fill: Color32,
+    preview_fill: Color32,
+    text_primary: Color32,
+    text_secondary: Color32,
+    text_muted: Color32,
+    row_selected: Color32,
+    row_selected_stroke: Color32,
+    row_selected_text: Color32,
+    row_hover: Color32,
+    row_zebra: Color32,
+    sidebar_selected: Color32,
+    sidebar_hover: Color32,
+    modal_fill: Color32,
+    modal_stroke: Color32,
+}
+
+impl ThemeColors {
+    fn for_mode(light: bool) -> Self {
+        if light {
+            Self {
+                light: true,
+                top_bar_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 165),
+                top_bar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 18),
+                sidebar_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 150),
+                sidebar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 16),
+                outer_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 130),
+                card_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 234),
+                card_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 22),
+                header_fill: Color32::from_rgba_unmultiplied(248, 249, 252, 235),
+                status_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 170),
+                preview_fill: Color32::from_rgba_unmultiplied(250, 251, 254, 224),
+                text_primary: Color32::from_rgb(24, 24, 28),
+                text_secondary: Color32::from_rgb(98, 106, 120),
+                text_muted: Color32::from_rgb(120, 128, 142),
+                row_selected: Color32::from_rgba_unmultiplied(10, 132, 255, 34),
+                row_selected_stroke: Color32::from_rgb(10, 132, 255),
+                row_selected_text: Color32::from_rgb(15, 23, 42),
+                row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                row_zebra: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
+                sidebar_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 220),
+                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 135),
+                modal_fill: Color32::from_rgba_unmultiplied(252, 252, 254, 245),
+                modal_stroke: Color32::from_rgb(214, 218, 226),
+            }
+        } else {
+            Self {
+                light: false,
+                top_bar_fill: Color32::from_rgba_unmultiplied(38, 38, 42, 195),
+                top_bar_stroke: Color32::from_rgb(58, 58, 60),
+                sidebar_fill: Color32::from_rgba_unmultiplied(34, 34, 38, 185),
+                sidebar_stroke: Color32::from_rgb(54, 54, 56),
+                outer_fill: Color32::from_rgba_unmultiplied(28, 28, 32, 180),
+                card_fill: Color32::from_rgba_unmultiplied(32, 32, 35, 235),
+                card_stroke: Color32::from_rgb(54, 54, 58),
+                header_fill: Color32::from_rgb(36, 36, 38),
+                status_fill: Color32::from_rgba_unmultiplied(36, 36, 40, 195),
+                preview_fill: Color32::from_rgba_unmultiplied(36, 36, 38, 230),
+                text_primary: Color32::from_rgb(235, 235, 240),
+                text_secondary: Color32::from_rgb(152, 152, 158),
+                text_muted: Color32::from_rgb(142, 142, 147),
+                row_selected: Color32::from_rgb(10, 102, 204),
+                row_selected_stroke: Color32::from_rgb(80, 170, 255),
+                row_selected_text: Color32::WHITE,
+                row_hover: Color32::from_rgb(50, 50, 54),
+                row_zebra: Color32::from_rgb(35, 35, 38),
+                sidebar_selected: Color32::from_rgb(58, 58, 62),
+                sidebar_hover: Color32::from_rgb(48, 48, 52),
+                modal_fill: Color32::from_rgb(34, 34, 36),
+                modal_stroke: Color32::from_rgb(72, 72, 76),
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -129,7 +214,10 @@ struct FastExplorerApp {
 
     // Drag & drop state
     dragging_paths: Vec<PathBuf>,
+    pending_os_drag: Vec<PathBuf>,
     drop_target_dir: Option<PathBuf>,
+    light_mode: bool,
+    backdrop_applied: bool,
 
     // Marquee rubber-band selection state
     marquee_start: Option<egui::Pos2>,
@@ -253,7 +341,10 @@ impl FastExplorerApp {
             focus_rename: false,
 
             dragging_paths: Vec::new(),
+            pending_os_drag: Vec::new(),
             drop_target_dir: None,
+            light_mode: true,
+            backdrop_applied: false,
 
             marquee_start: None,
             marquee_base: HashSet::new(),
@@ -327,6 +418,26 @@ impl FastExplorerApp {
         visuals.widgets.hovered.rounding = Rounding::same(6.0);
         visuals.widgets.active.rounding = Rounding::same(6.0);
         ctx.set_visuals(visuals);
+    }
+
+    fn sync_visuals(&self, ctx: &egui::Context) {
+        let mut visuals = if self.light_mode {
+            egui::Visuals::light()
+        } else {
+            egui::Visuals::dark()
+        };
+        visuals.window_rounding = Rounding::same(10.0);
+        visuals.menu_rounding = Rounding::same(8.0);
+        if self.light_mode {
+            visuals.widgets.noninteractive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 190);
+            visuals.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 200);
+            visuals.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 230);
+        }
+        ctx.set_visuals(visuals);
+    }
+
+    fn theme(&self) -> ThemeColors {
+        ThemeColors::for_mode(self.light_mode)
     }
 
     fn load_dir(&mut self, path: PathBuf, push_history: bool) {
@@ -1316,12 +1427,13 @@ impl FastExplorerApp {
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context) {
+        let th = self.theme();
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(44, 44, 46))
+                    .fill(th.top_bar_fill)
                     .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 58, 60))),
+                    .stroke(Stroke::new(1.0_f32, th.top_bar_stroke)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1413,6 +1525,13 @@ impl FastExplorerApp {
                             self.rebuild_filtered_indices();
                             self.rebuild_display_rows();
                         }
+                        if ui
+                            .checkbox(&mut self.light_mode, "Light mode (Translucent Blur)")
+                            .changed()
+                        {
+                            self.sync_visuals(ui.ctx());
+                            apply_window_backdrop(self.light_mode);
+                        }
                     });
                     let group_label = match self.group_by {
                         GroupBy::None => "Group: None",
@@ -1477,14 +1596,17 @@ impl FastExplorerApp {
     }
 
     fn render_sidebar(&mut self, ctx: &egui::Context) {
+        let th = self.theme();
+        let any_drag_active =
+            !self.dragging_paths.is_empty() || ctx.input(|i| !i.raw.hovered_files.is_empty());
         egui::SidePanel::left("sidebar")
             .default_width(210.0)
             .resizable(true)
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(38, 38, 40))
+                    .fill(th.sidebar_fill)
                     .inner_margin(egui::Margin::symmetric(10.0, 10.0))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(54, 54, 56))),
+                    .stroke(Stroke::new(1.0_f32, th.sidebar_stroke)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -1495,7 +1617,7 @@ impl FastExplorerApp {
                         RichText::new("Quick access")
                             .size(11.5)
                             .strong()
-                            .color(Color32::from_rgb(142, 142, 147)),
+                            .color(th.text_muted),
                     );
                     ui.add_space(4.0);
 
@@ -1507,8 +1629,9 @@ impl FastExplorerApp {
                             &place.label,
                             tex_id,
                             selected,
-                            !self.dragging_paths.is_empty(),
+                            any_drag_active,
                             false,
+                            &th,
                         );
                         if hovered && !self.dragging_paths.contains(&place.path) {
                             self.drop_target_dir = Some(place.path.clone());
@@ -1530,8 +1653,9 @@ impl FastExplorerApp {
                             &label,
                             tex_id,
                             selected,
-                            !self.dragging_paths.is_empty(),
+                            any_drag_active,
                             true,
+                            &th,
                         );
                         if hovered && !self.dragging_paths.contains(pin_path) {
                             self.drop_target_dir = Some(pin_path.clone());
@@ -1552,7 +1676,7 @@ impl FastExplorerApp {
                         RichText::new("Locations")
                             .size(11.5)
                             .strong()
-                            .color(Color32::from_rgb(142, 142, 147)),
+                            .color(th.text_muted),
                     );
                     ui.add_space(4.0);
 
@@ -1566,7 +1690,8 @@ impl FastExplorerApp {
                             drive.free_bytes,
                             drive.total_bytes,
                             selected,
-                            !self.dragging_paths.is_empty(),
+                            any_drag_active,
+                            &th,
                         );
                         if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
@@ -1588,28 +1713,37 @@ impl FastExplorerApp {
     }
 
     fn render_central_panel(&mut self, ctx: &egui::Context) {
+        let th = self.theme();
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(Color32::from_rgb(30, 30, 32)).inner_margin(6.0))
+            .frame(egui::Frame::none().fill(th.outer_fill).inner_margin(8.0))
             .show(ctx, |ui| {
-                if ui.available_width() < 10.0 || ui.available_height() < 10.0 {
-                    return;
-                }
-                if let Some(err) = &self.error_msg {
-                    ui.colored_label(Color32::LIGHT_RED, format!("Error: {err}"));
-                    return;
-                }
+                egui::Frame::none()
+                    .fill(th.card_fill)
+                    .rounding(Rounding::same(12.0))
+                    .stroke(Stroke::new(1.0_f32, th.card_stroke))
+                    .inner_margin(6.0)
+                    .show(ui, |ui| {
+                        if ui.available_width() < 10.0 || ui.available_height() < 10.0 {
+                            return;
+                        }
+                        if let Some(err) = &self.error_msg {
+                            ui.colored_label(Color32::RED, format!("Error: {err}"));
+                            return;
+                        }
 
-                match self.view_mode {
-                    ViewMode::Details => self.render_details_view(ui),
-                    ViewMode::Icons => self.render_grid_view(ui, false),
-                    ViewMode::Thumbnails => self.render_grid_view(ui, true),
-                    ViewMode::Tiles => self.render_tiles_view(ui),
-                }
+                        match self.view_mode {
+                            ViewMode::Details => self.render_details_view(ui),
+                            ViewMode::Icons => self.render_grid_view(ui, false),
+                            ViewMode::Thumbnails => self.render_grid_view(ui, true),
+                            ViewMode::Tiles => self.render_tiles_view(ui),
+                        }
+                    });
             });
     }
 
     fn render_details_view(&mut self, ui: &mut egui::Ui) {
         self.last_grid_cols = 1;
+        let th = self.theme();
         let avail_w = ui.available_width();
         let divider_w = 6.0;
         let min_name_w = 140.0;
@@ -1618,7 +1752,7 @@ impl FastExplorerApp {
 
         // Resizable column headers (Finder List view style)
         egui::Frame::none()
-            .fill(Color32::from_rgb(36, 36, 38))
+            .fill(th.header_fill)
             .inner_margin(egui::Margin::symmetric(0.0, 3.0))
             .show(ui, |ui| {
                 ui.allocate_ui_with_layout(
@@ -1634,6 +1768,7 @@ impl FastExplorerApp {
                             self.sort_col == SortCol::Name,
                             self.sort_dir,
                             true,
+                            &th,
                         ) {
                             self.change_sort(SortCol::Name);
                         }
@@ -1648,6 +1783,7 @@ impl FastExplorerApp {
                             self.sort_col == SortCol::Modified,
                             self.sort_dir,
                             true,
+                            &th,
                         ) {
                             self.change_sort(SortCol::Modified);
                         }
@@ -1665,6 +1801,7 @@ impl FastExplorerApp {
                             self.sort_col == SortCol::Type,
                             self.sort_dir,
                             true,
+                            &th,
                         ) {
                             self.change_sort(SortCol::Type);
                         }
@@ -1682,6 +1819,7 @@ impl FastExplorerApp {
                             self.sort_col == SortCol::Size,
                             self.sort_dir,
                             false,
+                            &th,
                         ) {
                             self.change_sort(SortCol::Size);
                         }
@@ -1825,7 +1963,8 @@ impl FastExplorerApp {
                     if resp.hovered() && (pointer_in_name || is_selected) {
                         self.marquee_any_item_hovered = true;
                     }
-                    let is_drop_target = !self.dragging_paths.is_empty()
+                    let ext_hover = ui.input(|i| !i.raw.hovered_files.is_empty());
+                    let is_drop_target = (!self.dragging_paths.is_empty() || ext_hover)
                         && entry.is_dir
                         && resp.hovered()
                         && !self.dragging_paths.contains(&entry.path);
@@ -1837,7 +1976,7 @@ impl FastExplorerApp {
                             if !self.selected_paths.contains(&entry.path) {
                                 self.select_single(entry.path.clone());
                             }
-                            self.dragging_paths = self.selected_paths.iter().cloned().collect();
+                            self.pending_os_drag = self.selected_paths.iter().cloned().collect();
                         } else if let Some(pos) = resp.interact_pointer_pos() {
                             self.marquee_base = if ui.input(|i| i.modifiers.ctrl) {
                                 self.selected_paths.clone()
@@ -1848,7 +1987,7 @@ impl FastExplorerApp {
                         }
                     }
 
-                    // macOS Finder alternating zebra rows + blue selection
+                    // Alternating zebra rows + accent selection
                     if is_drop_target {
                         ui.painter().rect(
                             rect,
@@ -1860,19 +1999,19 @@ impl FastExplorerApp {
                         ui.painter().rect_filled(
                             rect,
                             Rounding::same(5.0),
-                            Color32::from_rgb(10, 102, 204),
+                            th.row_selected,
                         );
                     } else if resp.hovered() {
                         ui.painter().rect_filled(
                             rect,
                             Rounding::same(5.0),
-                            Color32::from_rgb(50, 50, 54),
+                            th.row_hover,
                         );
                     } else if row_idx % 2 == 1 {
                         ui.painter().rect_filled(
                             rect,
                             Rounding::same(5.0),
-                            Color32::from_rgb(35, 35, 38),
+                            th.row_zebra,
                         );
                     }
 
@@ -1895,20 +2034,24 @@ impl FastExplorerApp {
                     let name_text_w = (row_name_w - 30.0).max(40.0);
                     let is_cut = self.clipboard_cut && self.clipboard_paths.contains(&entry.path);
                     let primary_color = if is_cut {
-                        Color32::from_rgba_unmultiplied(235, 235, 240, 110)
+                        th.text_primary.gamma_multiply(0.45)
                     } else if entry.is_hidden {
-                        Color32::from_rgba_unmultiplied(235, 235, 240, 165)
+                        th.text_primary.gamma_multiply(0.65)
                     } else if is_selected {
-                        Color32::WHITE
+                        th.row_selected_text
                     } else {
-                        Color32::from_rgb(235, 235, 240)
+                        th.text_primary
                     };
                     let secondary_color = if is_cut {
-                        Color32::from_rgba_unmultiplied(152, 152, 158, 110)
+                        th.text_secondary.gamma_multiply(0.45)
                     } else if is_selected {
-                        Color32::from_rgb(220, 235, 255)
+                        if th.light {
+                            th.text_secondary
+                        } else {
+                            Color32::from_rgb(220, 235, 255)
+                        }
                     } else {
-                        Color32::from_rgb(152, 152, 158)
+                        th.text_secondary
                     };
 
                     if is_renaming {
@@ -2029,6 +2172,7 @@ impl FastExplorerApp {
     }
 
     fn render_grid_view(&mut self, ui: &mut egui::Ui, use_thumbnails: bool) {
+        let th = self.theme();
         let avail_w = ui.available_width();
         let z = self.zoom_scale;
         let (tile_w, tile_h, icon_size, icon_kind) = if use_thumbnails {
@@ -2117,7 +2261,8 @@ impl FastExplorerApp {
                                     self.selected_path = Some(entry.path.clone());
                                 }
                             }
-                            let is_drop_target = !self.dragging_paths.is_empty()
+                            let ext_hover = ui.input(|i| !i.raw.hovered_files.is_empty());
+                            let is_drop_target = (!self.dragging_paths.is_empty() || ext_hover)
                                 && entry.is_dir
                                 && resp.hovered()
                                 && !self.dragging_paths.contains(&entry.path);
@@ -2128,7 +2273,7 @@ impl FastExplorerApp {
                                 if !self.selected_paths.contains(&entry.path) {
                                     self.select_single(entry.path.clone());
                                 }
-                                self.dragging_paths = self.selected_paths.iter().cloned().collect();
+                                self.pending_os_drag = self.selected_paths.iter().cloned().collect();
                             }
 
                             if is_drop_target {
@@ -2142,14 +2287,14 @@ impl FastExplorerApp {
                                 ui.painter().rect(
                                     rect,
                                     Rounding::same(6.0),
-                                    Color32::from_rgb(0, 90, 158),
-                                    Stroke::new(1.0_f32, Color32::from_rgb(80, 170, 255)),
+                                    th.row_selected,
+                                    Stroke::new(1.0_f32, th.row_selected_stroke),
                                 );
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     rect,
                                     Rounding::same(6.0),
-                                    Color32::from_rgb(45, 45, 45),
+                                    th.row_hover,
                                 );
                             }
 
@@ -2174,10 +2319,15 @@ impl FastExplorerApp {
                             }
 
                             // Draw filename centered horizontally (up to 2 lines with ellipsis)
-                            let text_color = if is_cut {
-                                Color32::from_rgba_unmultiplied(235, 235, 235, 115)
+                            let base_tc = if is_selected {
+                                th.row_selected_text
                             } else {
-                                Color32::from_rgb(235, 235, 235)
+                                th.text_primary
+                            };
+                            let text_color = if is_cut {
+                                base_tc.gamma_multiply(0.45)
+                            } else {
+                                base_tc
                             };
                             let mut job = egui::text::LayoutJob::simple(
                                 entry.name.clone(),
@@ -2239,6 +2389,7 @@ impl FastExplorerApp {
     }
 
     fn render_tiles_view(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme();
         let avail_w = ui.available_width();
         let z = self.zoom_scale;
         let tile_w = (265.0 * z).clamp(180.0, 460.0);
@@ -2317,7 +2468,8 @@ impl FastExplorerApp {
                                     self.selected_path = Some(entry.path.clone());
                                 }
                             }
-                            let is_drop_target = !self.dragging_paths.is_empty()
+                            let ext_hover = ui.input(|i| !i.raw.hovered_files.is_empty());
+                            let is_drop_target = (!self.dragging_paths.is_empty() || ext_hover)
                                 && entry.is_dir
                                 && resp.hovered()
                                 && !self.dragging_paths.contains(&entry.path);
@@ -2328,7 +2480,7 @@ impl FastExplorerApp {
                                 if !self.selected_paths.contains(&entry.path) {
                                     self.select_single(entry.path.clone());
                                 }
-                                self.dragging_paths = self.selected_paths.iter().cloned().collect();
+                                self.pending_os_drag = self.selected_paths.iter().cloned().collect();
                             }
 
                             if is_drop_target {
@@ -2342,14 +2494,14 @@ impl FastExplorerApp {
                                 ui.painter().rect(
                                     rect,
                                     Rounding::same(6.0),
-                                    Color32::from_rgb(0, 90, 158),
-                                    Stroke::new(1.0_f32, Color32::from_rgb(80, 170, 255)),
+                                    th.row_selected,
+                                    Stroke::new(1.0_f32, th.row_selected_stroke),
                                 );
                             } else if resp.hovered() {
                                 ui.painter().rect_filled(
                                     rect,
                                     Rounding::same(6.0),
-                                    Color32::from_rgb(45, 45, 45),
+                                    th.row_hover,
                                 );
                             }
 
@@ -2373,7 +2525,11 @@ impl FastExplorerApp {
                                     egui::Label::new(
                                         RichText::new(&entry.name)
                                             .size(13.0)
-                                            .color(Color32::from_rgb(238, 238, 238)),
+                                            .color(if is_selected {
+                                                th.row_selected_text
+                                            } else {
+                                                th.text_primary
+                                            }),
                                     )
                                     .truncate()
                                     .selectable(false),
@@ -2382,7 +2538,7 @@ impl FastExplorerApp {
                                     egui::Label::new(
                                         RichText::new(&entry.type_name)
                                             .size(11.0)
-                                            .color(Color32::from_rgb(165, 165, 165)),
+                                            .color(th.text_secondary),
                                     )
                                     .truncate()
                                     .selectable(false),
@@ -2391,7 +2547,7 @@ impl FastExplorerApp {
                                     ui.label(
                                         RichText::new(format_size(entry.size))
                                             .size(11.0)
-                                            .color(Color32::from_rgb(150, 150, 150)),
+                                            .color(th.text_muted),
                                     );
                                 }
                             });
@@ -2564,15 +2720,16 @@ impl FastExplorerApp {
         if !self.show_preview_pane {
             return;
         }
+        let th = self.theme();
         egui::SidePanel::right("preview_pane")
             .default_width(290.0)
             .min_width(220.0)
             .resizable(true)
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(36, 36, 38))
+                    .fill(th.preview_fill)
                     .inner_margin(egui::Margin::same(12.0))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(54, 54, 56))),
+                    .stroke(Stroke::new(1.0_f32, th.sidebar_stroke)),
             )
             .show(ctx, |ui| {
                 let Some(sel) = self.selected_path.clone() else {
@@ -2757,6 +2914,7 @@ impl FastExplorerApp {
             0
         };
 
+        let th = self.theme();
         egui::Window::new("quick_look_modal")
             .title_bar(false)
             .collapsible(false)
@@ -2765,10 +2923,10 @@ impl FastExplorerApp {
             .default_size([740.0, 560.0])
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(34, 34, 36))
+                    .fill(th.modal_fill)
                     .rounding(Rounding::same(10.0))
                     .inner_margin(egui::Margin::same(12.0))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 76))),
+                    .stroke(Stroke::new(1.0_f32, th.modal_stroke)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -2926,12 +3084,13 @@ impl FastExplorerApp {
     }
 
     fn render_status_bar(&self, ctx: &egui::Context) {
+        let th = self.theme();
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::none()
-                    .fill(Color32::from_rgb(38, 38, 40))
+                    .fill(th.status_fill)
                     .inner_margin(egui::Margin::symmetric(10.0, 5.0))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(54, 54, 56))),
+                    .stroke(Stroke::new(1.0_f32, th.sidebar_stroke)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -3034,6 +3193,7 @@ fn sidebar_drive_row(
     total_bytes: u64,
     selected: bool,
     is_dragging: bool,
+    th: &ThemeColors,
 ) -> (bool, bool, egui::Response) {
     let has_space = total_bytes > 0;
     let h = if has_space { 48.0 } else { 26.0 };
@@ -3050,10 +3210,10 @@ fn sidebar_drive_row(
         );
     } else if selected {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(58, 58, 62));
+            .rect_filled(rect, Rounding::same(6.0), th.sidebar_selected);
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(48, 48, 52));
+            .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
     }
 
     let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
@@ -3088,9 +3248,9 @@ fn sidebar_drive_row(
             RichText::new(label)
                 .size(13.0)
                 .color(if selected {
-                    Color32::WHITE
+                    th.row_selected_text
                 } else {
-                    Color32::from_rgb(225, 225, 230)
+                    th.text_primary
                 }),
         )
         .truncate()
@@ -3111,7 +3271,12 @@ fn sidebar_drive_row(
             egui::pos2(bar_left, bar_top),
             egui::pos2(bar_right, bar_top + bar_h),
         );
-        p.rect_filled(track_rect, Rounding::same(2.5), Color32::from_rgb(64, 64, 70));
+        let track_col = if th.light {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 26)
+        } else {
+            Color32::from_rgb(64, 64, 70)
+        };
+        p.rect_filled(track_rect, Rounding::same(2.5), track_col);
 
         let fill_w = (track_rect.width() * used_frac).max(if used_frac > 0.0 { 3.0 } else { 0.0 });
         if fill_w > 0.0 {
@@ -3156,6 +3321,7 @@ fn sidebar_row(
     selected: bool,
     is_dragging: bool,
     show_pin_badge: bool,
+    th: &ThemeColors,
 ) -> (bool, bool, egui::Response) {
     let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
@@ -3169,10 +3335,10 @@ fn sidebar_row(
         );
     } else if selected {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(58, 58, 62));
+            .rect_filled(rect, Rounding::same(6.0), th.sidebar_selected);
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), Color32::from_rgb(48, 48, 52));
+            .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
     }
     let text_right_pad = if show_pin_badge { 22.0 } else { 4.0 };
     let content_rect = egui::Rect::from_min_max(
@@ -3197,9 +3363,9 @@ fn sidebar_row(
             RichText::new(label)
                 .size(13.0)
                 .color(if selected {
-                    Color32::WHITE
+                    th.row_selected_text
                 } else {
-                    Color32::from_rgb(225, 225, 230)
+                    th.text_primary
                 }),
         )
         .truncate()
@@ -3246,16 +3412,17 @@ fn header_cell(
     is_sorted: bool,
     sort_dir: SortDir,
     left_align: bool,
+    th: &ThemeColors,
 ) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
     if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, Rounding::same(4.0), Color32::from_rgb(48, 48, 52));
+            .rect_filled(rect, Rounding::same(4.0), th.row_hover);
     }
     let color = if is_sorted {
-        Color32::from_rgb(235, 235, 240)
+        th.text_primary
     } else {
-        Color32::from_rgb(165, 165, 172)
+        th.text_secondary
     };
     let galley = ui.fonts(|f| {
         f.layout_no_wrap(
@@ -3659,7 +3826,16 @@ fn show_item_context_menu(
 }
 
 impl eframe::App for FastExplorerApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.backdrop_applied {
+            self.sync_visuals(ctx);
+            apply_window_backdrop(self.light_mode);
+            self.backdrop_applied = true;
+        }
         self.drop_target_dir = None;
         self.poll_workers(ctx);
         self.handle_shortcuts(ctx);
@@ -3723,8 +3899,17 @@ impl FastExplorerApp {
             }
         }
 
-        // 2. Internal drag & drop (move or Ctrl+copy onto folder / sidebar item)
-        //    OR hand off to native Windows OLE SHDoDragDrop when cursor leaves the window!
+        // 2. Native Windows OLE SHDoDragDrop immediately when drag begins (supports Alt+Tab, Taskbar hover, external apps)
+        if !self.pending_os_drag.is_empty() {
+            let srcs = std::mem::take(&mut self.pending_os_drag);
+            self.dragging_paths.clear();
+            if start_os_files_drag(&srcs) {
+                self.refresh();
+            }
+            return;
+        }
+
+        // 3. Fallback internal drag & drop overlay
         if !self.dragging_paths.is_empty() {
             let srcs = self.dragging_paths.clone();
             let is_copy = ctx.input(|i| i.modifiers.ctrl);
@@ -4140,6 +4325,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
+            .with_transparent(true)
             .with_title("Fast Explorer")
             .with_icon(icon),
         ..Default::default()

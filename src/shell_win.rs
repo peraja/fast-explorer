@@ -938,6 +938,41 @@ pub fn render_pdf_page(path: &Path, page_index: u32, target_width: u32) -> Optio
     ))
 }
 
+pub fn apply_window_backdrop(light_mode: bool) {
+    #[repr(C)]
+    struct Margins {
+        cx_left: i32,
+        cx_right: i32,
+        cy_top: i32,
+        cy_bottom: i32,
+    }
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: isize, attr: u32, val: *const u32, sz: u32) -> i32;
+        fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const Margins) -> i32;
+    }
+    extern "system" {
+        fn GetActiveWindow() -> isize;
+    }
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd == 0 {
+            return;
+        }
+        let dark: u32 = if light_mode { 0 } else { 1 };
+        let _ = DwmSetWindowAttribute(hwnd, 20, &dark, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
+        let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW (Windows 11 Acrylic blur)
+        let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop, 4); // DWMWA_SYSTEMBACKDROP_TYPE
+        let margins = Margins {
+            cx_left: -1,
+            cx_right: -1,
+            cy_top: -1,
+            cy_bottom: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    }
+}
+
 pub fn preview_with_peek(path: &Path) -> bool {
     let candidates = [
         PathBuf::from(r"C:\Program Files\PowerToys\WinUI3Apps\PowerToys.Peek.UI.exe"),
