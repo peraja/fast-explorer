@@ -63,54 +63,54 @@ impl ThemeColors {
         if light {
             Self {
                 light: true,
-                top_bar_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 224),
-                top_bar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 20),
-                sidebar_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 220),
-                sidebar_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 18),
-                outer_fill: Color32::from_rgba_unmultiplied(242, 244, 249, 212),
-                card_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 250),
-                card_stroke: Color32::from_rgba_unmultiplied(0, 0, 0, 22),
-                header_fill: Color32::from_rgba_unmultiplied(248, 249, 252, 248),
-                status_fill: Color32::from_rgba_unmultiplied(245, 246, 250, 226),
-                preview_fill: Color32::from_rgba_unmultiplied(250, 251, 254, 244),
+                top_bar_fill: Color32::from_rgb(245, 246, 250),
+                top_bar_stroke: Color32::from_rgb(228, 231, 238),
+                sidebar_fill: Color32::from_rgb(241, 243, 248),
+                sidebar_stroke: Color32::from_rgb(226, 229, 236),
+                outer_fill: Color32::from_rgb(241, 243, 248),
+                card_fill: Color32::from_rgb(255, 255, 255),
+                card_stroke: Color32::from_rgb(224, 227, 235),
+                header_fill: Color32::from_rgb(249, 250, 252),
+                status_fill: Color32::from_rgb(245, 246, 250),
+                preview_fill: Color32::from_rgb(250, 251, 254),
                 text_primary: Color32::from_rgb(24, 24, 28),
                 text_secondary: Color32::from_rgb(98, 106, 120),
                 text_muted: Color32::from_rgb(120, 128, 142),
-                row_selected: Color32::from_rgba_unmultiplied(10, 132, 255, 34),
+                row_selected: Color32::from_rgba_unmultiplied(10, 132, 255, 32),
                 row_selected_stroke: Color32::from_rgb(10, 132, 255),
                 row_selected_text: Color32::from_rgb(15, 23, 42),
-                row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 11),
                 row_zebra: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
-                sidebar_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 238),
-                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 165),
-                modal_fill: Color32::from_rgba_unmultiplied(252, 252, 254, 250),
-                modal_stroke: Color32::from_rgb(214, 218, 226),
+                sidebar_selected: Color32::from_rgb(255, 255, 255),
+                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                modal_fill: Color32::from_rgb(255, 255, 255),
+                modal_stroke: Color32::from_rgb(218, 222, 230),
             }
         } else {
             Self {
                 light: false,
-                top_bar_fill: Color32::from_rgba_unmultiplied(38, 38, 42, 226),
-                top_bar_stroke: Color32::from_rgb(58, 58, 60),
-                sidebar_fill: Color32::from_rgba_unmultiplied(34, 34, 38, 222),
-                sidebar_stroke: Color32::from_rgb(54, 54, 56),
-                outer_fill: Color32::from_rgba_unmultiplied(28, 28, 32, 218),
-                card_fill: Color32::from_rgba_unmultiplied(32, 32, 35, 248),
-                card_stroke: Color32::from_rgb(54, 54, 58),
-                header_fill: Color32::from_rgb(36, 36, 38),
-                status_fill: Color32::from_rgba_unmultiplied(36, 36, 40, 226),
-                preview_fill: Color32::from_rgba_unmultiplied(36, 36, 38, 244),
-                text_primary: Color32::from_rgb(235, 235, 240),
-                text_secondary: Color32::from_rgb(152, 152, 158),
-                text_muted: Color32::from_rgb(142, 142, 147),
+                top_bar_fill: Color32::from_rgb(38, 39, 44),
+                top_bar_stroke: Color32::from_rgb(56, 58, 64),
+                sidebar_fill: Color32::from_rgb(34, 35, 40),
+                sidebar_stroke: Color32::from_rgb(54, 56, 62),
+                outer_fill: Color32::from_rgb(28, 29, 34),
+                card_fill: Color32::from_rgb(33, 34, 39),
+                card_stroke: Color32::from_rgb(54, 56, 62),
+                header_fill: Color32::from_rgb(37, 38, 44),
+                status_fill: Color32::from_rgb(36, 37, 42),
+                preview_fill: Color32::from_rgb(36, 37, 42),
+                text_primary: Color32::from_rgb(236, 237, 242),
+                text_secondary: Color32::from_rgb(152, 154, 162),
+                text_muted: Color32::from_rgb(142, 144, 152),
                 row_selected: Color32::from_rgb(10, 102, 204),
                 row_selected_stroke: Color32::from_rgb(80, 170, 255),
                 row_selected_text: Color32::WHITE,
-                row_hover: Color32::from_rgb(50, 50, 54),
-                row_zebra: Color32::from_rgb(35, 35, 38),
-                sidebar_selected: Color32::from_rgb(58, 58, 62),
-                sidebar_hover: Color32::from_rgb(48, 48, 52),
-                modal_fill: Color32::from_rgb(34, 34, 36),
-                modal_stroke: Color32::from_rgb(72, 72, 76),
+                row_hover: Color32::from_rgb(48, 50, 56),
+                row_zebra: Color32::from_rgb(36, 37, 42),
+                sidebar_selected: Color32::from_rgb(54, 56, 63),
+                sidebar_hover: Color32::from_rgb(45, 47, 53),
+                modal_fill: Color32::from_rgb(38, 39, 44),
+                modal_stroke: Color32::from_rgb(72, 74, 82),
             }
         }
     }
@@ -1547,7 +1547,7 @@ impl FastExplorerApp {
                             self.rebuild_display_rows();
                         }
                         if ui
-                            .checkbox(&mut self.light_mode, "Light mode (Translucent Blur)")
+                            .checkbox(&mut self.light_mode, "Light mode")
                             .changed()
                         {
                             self.sync_visuals(ui.ctx());
@@ -4131,7 +4131,11 @@ fn show_item_context_menu(
 
 impl eframe::App for FastExplorerApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
+        if self.light_mode {
+            [241.0 / 255.0, 243.0 / 255.0, 248.0 / 255.0, 1.0]
+        } else {
+            [28.0 / 255.0, 29.0 / 255.0, 34.0 / 255.0, 1.0]
+        }
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
@@ -4675,7 +4679,6 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 720.0])
-            .with_transparent(true)
             .with_title("Fast Explorer")
             .with_icon(icon),
         ..Default::default()
