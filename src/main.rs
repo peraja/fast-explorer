@@ -4160,7 +4160,7 @@ impl eframe::App for FastExplorerApp {
 
 impl FastExplorerApp {
     fn handle_drag_and_drop(&mut self, ctx: &egui::Context) {
-        // 1. External files dropped from Windows Explorer / Desktop into Fast Explorer
+        // 1. External / OLE files dropped into Fast Explorer
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if !dropped.is_empty() {
             let dst_dir = self
@@ -4168,8 +4168,23 @@ impl FastExplorerApp {
                 .clone()
                 .unwrap_or_else(|| self.current_path.clone());
             let is_move = ctx.input(|i| i.modifiers.shift);
-            let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|f| f.path).collect();
-            if transfer_items_with_shell(&paths, &dst_dir, !is_move) {
+            let explicit_copy = ctx.input(|i| i.modifiers.ctrl);
+            let paths: Vec<PathBuf> = dropped
+                .into_iter()
+                .filter_map(|f| f.path)
+                .filter(|p| {
+                    // Never drop a folder into itself or its own descendant
+                    if p == &dst_dir || dst_dir.starts_with(p) {
+                        return false;
+                    }
+                    // Dropping onto the same parent folder is a no-op unless Ctrl is explicitly held
+                    if p.parent() == Some(dst_dir.as_path()) && !explicit_copy {
+                        return false;
+                    }
+                    true
+                })
+                .collect();
+            if !paths.is_empty() && transfer_items_with_shell(&paths, &dst_dir, !is_move) {
                 self.refresh();
             }
         }
