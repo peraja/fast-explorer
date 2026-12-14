@@ -346,6 +346,16 @@ impl FastExplorerApp {
         self.loading = true;
         self.dir_seq += 1;
 
+        if self.textures.len() > 400 {
+            self.textures.retain(|k, _| {
+                k.starts_with("mac:") || k.starts_with("ext:") || k.starts_with("lext:")
+            });
+            self.requested_icons.retain(|k| self.textures.contains_key(k));
+        }
+        if self.text_preview_cache.len() > 48 {
+            self.text_preview_cache.clear();
+        }
+
         let key = path.to_string_lossy().to_lowercase();
         if let Some(pref) = self.folder_prefs.get(&key).copied() {
             self.sort_col = pref.sort_col;
@@ -588,6 +598,12 @@ impl FastExplorerApp {
                     );
                     let tex = ctx.load_texture(&key, img, TextureOptions::LINEAR);
                     self.textures.insert(key, tex);
+                    if self.textures.len() > 750 {
+                        self.textures.retain(|k, _| {
+                            !k.starts_with("prev:")
+                        });
+                        self.requested_icons.retain(|k| self.textures.contains_key(k));
+                    }
                     uploaded += 1;
                 }
                 Err(_) => break,

@@ -10,16 +10,75 @@ use crossbeam_channel::{Receiver, Sender};
 use crate::fs_worker::FileEntry;
 use crate::shell_win::{get_drives, get_file_type_name};
 
-#[derive(Clone)]
-pub struct IndexedItem {
-    pub name: String,
-    pub name_lower: String,
-    pub path: PathBuf,
-    pub path_lower: String,
-    pub is_dir: bool,
-    pub is_hidden: bool,
-    pub size: u64,
-    pub modified_secs: i64,
+struct IndexedItem {
+    path: Box<str>,
+    name_off: u16,
+    flags: u8, // bit 0 = is_dir, bit 1 = is_hidden
+    size: u64,
+    modified_secs: i64,
+}
+
+impl IndexedItem {
+    #[inline]
+    fn name(&self) -> &str {
+        &self.path[self.name_off as usize..]
+    }
+    #[inline]
+    fn is_dir(&self) -> bool {
+        (self.flags & 1) != 0
+    }
+    #[inline]
+    fn is_hidden(&self) -> bool {
+        (self.flags & 2) != 0
+    }
+}
+
+#[inline]
+fn contains_icase(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        if n.len() > h.len() {
+            return false;
+        }
+        return h.windows(n.len()).any(|w| {
+            w.iter()
+                .zip(n.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b)
+        });
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
+#[inline]
+fn starts_with_icase(haystack: &str, needle_lower: &str) -> bool {
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        let h = haystack.as_bytes();
+        let n = needle_lower.as_bytes();
+        return h.len() >= n.len()
+            && h[..n.len()]
+                .iter()
+                .zip(n.iter())
+                .all(|(&a, &b)| a.to_ascii_lowercase() == b);
+    }
+    haystack.to_lowercase().starts_with(needle_lower)
+}
+
+#[inline]
+fn eq_icase(a: &str, b_lower: &str) -> bool {
+    if a.is_ascii() && b_lower.is_ascii() {
+        let ab = a.as_bytes();
+        let bb = b_lower.as_bytes();
+        return ab.len() == bb.len()
+            && ab
+                .iter()
+                .zip(bb.iter())
+                .all(|(&x, &y)| x.to_ascii_lowercase() == y);
+    }
+    a.to_lowercase() == b_lower
 }
 
 pub struct SearchReq {
@@ -50,6 +109,13 @@ fn should_skip_dir(path: &Path, name_lower: &str) -> bool {
             | "recovery"
             | "winsxs"
             | "node_modules"
+            | ".git"
+            | "__pycache__"
+            | "cache"
+            | "cache_data"
+            | "code cache"
+            | "gpucache"
+            | "dawncache"
     ) {
         return true;
     }
@@ -159,14 +225,23 @@ pub fn spawn_indexer_and_search(
                                 .map(|d| d.as_secs() as i64)
                                 .unwrap_or(0);
 
-                            let path_lower = path.to_string_lossy().to_lowercase();
+                            let path_str = path.to_string_lossy().into_owned();
+                            let name_off = path_str
+                                .rfind(['\\', '/'])
+                                .map(|i| i + 1)
+                                .unwrap_or(0)
+                                .min(u16::MAX as usize) as u16;
+                            let mut flags = 0u8;
+                            if is_dir {
+                                flags |= 1;
+                            }
+                            if is_hidden {
+                                flags |= 2;
+                            }
                             local_batch.push(IndexedItem {
-                                name,
-                                name_lower,
-                                path,
-                                path_lower,
-                                is_dir,
-                                is_hidden,
+                                path: path_str.into_boxed_str(),
+                                name_off,
+                                flags,
                                 size,
                                 modified_secs,
                             });
@@ -243,27 +318,28 @@ pub fn spawn_indexer_and_search(
 
             let guard = index.read().unwrap();
             for item in guard.iter() {
-                if !req.all_drives && !item.path_lower.starts_with(&scope_prefix) {
+                if !req.all_drives && !starts_with_icase(&item.path, &scope_prefix) {
                     continue;
                 }
-                if item.path_lower == scope_lower {
+                if eq_icase(&item.path, &scope_lower) {
                     continue;
                 }
 
                 let target = if match_full_path {
-                    &item.path_lower
+                    &*item.path
                 } else {
-                    &item.name_lower
+                    item.name()
                 };
 
-                if terms.iter().all(|t| target.contains(t)) {
+                if terms.iter().all(|t| contains_icase(target, t)) {
                     total_matches += 1;
                     if matched.len() < MAX_RESULTS {
-                        let rank = if item.name_lower == query_lower {
+                        let name = item.name();
+                        let rank = if eq_icase(name, &query_lower) {
                             0
-                        } else if item.name_lower.starts_with(terms[0]) {
+                        } else if starts_with_icase(name, terms[0]) {
                             1
-                        } else if item.is_dir {
+                        } else if item.is_dir() {
                             2
                         } else {
                             3
@@ -275,44 +351,48 @@ pub fn spawn_indexer_and_search(
 
             matched.sort_by(|a, b| {
                 a.0.cmp(&b.0)
-                    .then_with(|| a.1.name_lower.cmp(&b.1.name_lower))
+                    .then_with(|| a.1.name().to_lowercase().cmp(&b.1.name().to_lowercase()))
             });
 
             let mut entries = Vec::with_capacity(matched.len());
             for (_, item) in matched {
-                let ext_lower = if item.is_dir {
+                let item_path = PathBuf::from(&*item.path);
+                let is_dir = item.is_dir();
+                let name = item.name().to_string();
+                let name_lower = name.to_lowercase();
+                let ext_lower = if is_dir {
                     String::new()
                 } else {
-                    item.path
+                    item_path
                         .extension()
                         .and_then(|e| e.to_str())
                         .map(|e| e.to_lowercase())
                         .unwrap_or_default()
                 };
-                let type_name = if item.is_dir {
+                let type_name = if is_dir {
                     "File folder".to_string()
                 } else {
-                    get_file_type_name(&item.path, false)
+                    get_file_type_name(&item_path, false)
                 };
                 let per_file_icon =
-                    item.is_dir || matches!(ext_lower.as_str(), "exe" | "ico" | "lnk" | "");
-                let small_icon_key = if item.is_dir {
-                    format!("dir:{}", item.path.display())
+                    is_dir || matches!(ext_lower.as_str(), "exe" | "ico" | "lnk" | "");
+                let small_icon_key = if is_dir {
+                    format!("dir:{}", item.path)
                 } else if per_file_icon {
-                    format!("file:{}", item.path.display())
+                    format!("file:{}", item.path)
                 } else {
                     format!("ext:{ext_lower}")
                 };
                 let large_icon_key = format!("l{small_icon_key}");
-                let thumb_key = format!("thumb:{}", item.path.display());
-                let preview_key = format!("prev:{}", item.path.display());
+                let thumb_key = format!("thumb:{}", item.path);
+                let preview_key = format!("prev:{}", item.path);
 
                 entries.push(FileEntry {
-                    name: item.name.clone(),
-                    name_lower: item.name_lower.clone(),
-                    path: item.path.clone(),
-                    is_dir: item.is_dir,
-                    is_hidden: item.is_hidden,
+                    name,
+                    name_lower,
+                    path: item_path,
+                    is_dir,
+                    is_hidden: item.is_hidden(),
                     size: item.size,
                     modified_secs: item.modified_secs,
                     type_name,
