@@ -212,6 +212,10 @@ struct FastExplorerApp {
     rename_buf: String,
     focus_rename: bool,
 
+    // Sidebar tree state
+    expanded_tree_dirs: HashSet<PathBuf>,
+    tree_children_cache: HashMap<PathBuf, Vec<PathBuf>>,
+
     // Drag & drop state
     dragging_paths: Vec<PathBuf>,
     pending_os_drag: Vec<PathBuf>,
@@ -340,6 +344,9 @@ impl FastExplorerApp {
             rename_buf: String::new(),
             focus_rename: false,
 
+            expanded_tree_dirs: HashSet::new(),
+            tree_children_cache: HashMap::new(),
+
             dragging_paths: Vec::new(),
             pending_os_drag: Vec::new(),
             drop_target_dir: None,
@@ -427,11 +434,25 @@ impl FastExplorerApp {
             egui::Visuals::dark()
         };
         visuals.window_rounding = Rounding::same(10.0);
-        visuals.menu_rounding = Rounding::same(8.0);
+        visuals.menu_rounding = Rounding::same(10.0);
+        visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         if self.light_mode {
-            visuals.widgets.noninteractive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 190);
-            visuals.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 200);
-            visuals.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 230);
+            visuals.window_fill = Color32::from_rgb(255, 255, 255);
+            visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(222, 226, 234));
+            visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(255, 255, 255);
+            visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(17, 17, 20));
+            visuals.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 210);
+            visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(17, 17, 20));
+            visuals.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(0, 0, 0, 12);
+            visuals.widgets.hovered.weak_bg_fill = Color32::from_rgba_unmultiplied(0, 0, 0, 12);
+            visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(10, 10, 14));
+            visuals.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 238);
+            visuals.popup_shadow = egui::Shadow {
+                offset: Vec2::new(0.0, 6.0),
+                blur: 18.0,
+                spread: 0.0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 28),
+            };
         }
         ctx.set_visuals(visuals);
     }
@@ -1692,26 +1713,52 @@ impl FastExplorerApp {
                     );
                     ui.add_space(4.0);
 
-                    for drive in &self.drives {
+                    let drives = self.drives.clone();
+                    let mut toggle_tree: Option<PathBuf> = None;
+                    for drive in &drives {
                         let selected = self.current_path == drive.path;
+                        let expanded = self.expanded_tree_dirs.contains(&drive.path);
                         let tex_id = self.get_sidebar_icon(&drive.path).map(|t| t.id());
-                        let (clicked, hovered, _resp) = sidebar_drive_row(
+                        let (clicked, toggle_clicked, hovered, _resp) = sidebar_drive_row(
                             ui,
                             &drive.label,
                             tex_id,
                             drive.free_bytes,
                             drive.total_bytes,
                             selected,
+                            expanded,
                             any_drag_active,
                             &th,
                         );
                         if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
                         }
-                        if clicked {
+                        if toggle_clicked {
+                            toggle_tree = Some(drive.path.clone());
+                        } else if clicked {
                             nav_target = Some(drive.path.clone());
                         }
+                        if expanded {
+                            self.render_sidebar_tree_children(
+                                ui,
+                                &drive.path,
+                                1,
+                                &th,
+                                any_drag_active,
+                                &mut nav_target,
+                                &mut toggle_tree,
+                            );
+                        }
                         ui.add_space(2.0);
+                    }
+
+                    if let Some(tp) = toggle_tree {
+                        if !self.expanded_tree_dirs.remove(&tp) {
+                            self.expanded_tree_dirs.insert(tp.clone());
+                            self.tree_children_cache
+                                .entry(tp.clone())
+                                .or_insert_with(|| read_child_dirs(&tp, self.show_hidden));
+                        }
                     }
 
                     if let Some(target) = unpin_target {
@@ -1722,6 +1769,68 @@ impl FastExplorerApp {
                     }
                 });
             });
+    }
+
+    fn render_sidebar_tree_children(
+        &mut self,
+        ui: &mut egui::Ui,
+        parent: &Path,
+        depth: usize,
+        th: &ThemeColors,
+        any_drag_active: bool,
+        nav_target: &mut Option<PathBuf>,
+        toggle_tree: &mut Option<PathBuf>,
+    ) {
+        if depth > 6 {
+            return;
+        }
+        if !self.tree_children_cache.contains_key(parent) {
+            self.tree_children_cache
+                .insert(parent.to_path_buf(), read_child_dirs(parent, self.show_hidden));
+        }
+        let children = self
+            .tree_children_cache
+            .get(parent)
+            .cloned()
+            .unwrap_or_default();
+        let folder_tex = self.textures.get("mac:folder").map(|t| t.id());
+        for child in children {
+            let selected = self.current_path == child;
+            let expanded = self.expanded_tree_dirs.contains(&child);
+            let label = child
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| child.display().to_string());
+            let (clicked, tog_clicked, hovered) = sidebar_tree_folder_row(
+                ui,
+                &label,
+                folder_tex,
+                depth,
+                selected,
+                expanded,
+                any_drag_active,
+                th,
+            );
+            if hovered && !self.dragging_paths.contains(&child) {
+                self.drop_target_dir = Some(child.clone());
+            }
+            if tog_clicked {
+                *toggle_tree = Some(child.clone());
+            } else if clicked {
+                *nav_target = Some(child.clone());
+            }
+            if expanded {
+                self.render_sidebar_tree_children(
+                    ui,
+                    &child,
+                    depth + 1,
+                    th,
+                    any_drag_active,
+                    nav_target,
+                    toggle_tree,
+                );
+            }
+        }
     }
 
     fn render_central_panel(&mut self, ctx: &egui::Context) {
@@ -3197,6 +3306,139 @@ fn format_drive_gb(bytes: u64) -> String {
     }
 }
 
+fn draw_tree_chevron(p: &egui::Painter, center: egui::Pos2, expanded: bool, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    if expanded {
+        p.line_segment(
+            [egui::pos2(center.x - 3.5, center.y - 1.5), egui::pos2(center.x, center.y + 2.0)],
+            stroke,
+        );
+        p.line_segment(
+            [egui::pos2(center.x, center.y + 2.0), egui::pos2(center.x + 3.5, center.y - 1.5)],
+            stroke,
+        );
+    } else {
+        p.line_segment(
+            [egui::pos2(center.x - 1.5, center.y - 3.5), egui::pos2(center.x + 2.0, center.y)],
+            stroke,
+        );
+        p.line_segment(
+            [egui::pos2(center.x + 2.0, center.y), egui::pos2(center.x - 1.5, center.y + 3.5)],
+            stroke,
+        );
+    }
+}
+
+fn read_child_dirs(path: &Path, show_hidden: bool) -> Vec<PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(path) {
+        for entry in rd.flatten() {
+            if let Ok(ft) = entry.file_type() {
+                if !ft.is_dir() {
+                    continue;
+                }
+            } else {
+                continue;
+            }
+            if !show_hidden {
+                if let Ok(meta) = entry.metadata() {
+                    if (meta.file_attributes() & (0x2 | 0x4)) != 0 {
+                        continue;
+                    }
+                }
+            }
+            let p = entry.path();
+            let name_lower = entry.file_name().to_string_lossy().to_lowercase();
+            dirs.push((name_lower, p));
+            if dirs.len() >= 250 {
+                break;
+            }
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    dirs.into_iter().map(|(_, p)| p).collect()
+}
+
+fn sidebar_tree_folder_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    tex_id: Option<egui::TextureId>,
+    depth: usize,
+    selected: bool,
+    expanded: bool,
+    is_dragging: bool,
+    th: &ThemeColors,
+) -> (bool, bool, bool) {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+    let hovered = resp.hovered();
+    if is_dragging && hovered {
+        ui.painter().rect(
+            rect,
+            Rounding::same(6.0),
+            Color32::from_rgba_unmultiplied(10, 132, 255, 60),
+            Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
+        );
+    } else if selected {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(6.0), th.sidebar_selected);
+    } else if hovered {
+        ui.painter()
+            .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
+    }
+
+    let indent = (depth as f32 * 13.0).min(78.0);
+    let chev_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + indent, rect.top()),
+        Vec2::new(18.0, rect.height()),
+    );
+    let chev_resp = ui.interact(chev_rect, resp.id.with("chev"), Sense::click());
+    let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+    draw_tree_chevron(&p, chev_rect.center(), expanded, th.text_secondary);
+
+    let icon_left = chev_rect.right() + 2.0;
+    if let Some(id) = tex_id {
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(icon_left, rect.center().y - 8.0),
+            Vec2::splat(16.0),
+        );
+        p.image(
+            id,
+            icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+
+    let text_left = icon_left + 21.0;
+    let label_rect = egui::Rect::from_min_max(
+        egui::pos2(text_left, rect.top()),
+        egui::pos2((rect.right() - 4.0).max(text_left + 8.0), rect.bottom()),
+    );
+    let mut lbl_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(label_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    lbl_ui.set_clip_rect(ui.clip_rect().intersect(label_rect));
+    lbl_ui.add(
+        egui::Label::new(
+            RichText::new(label)
+                .size(12.5)
+                .color(if selected {
+                    th.row_selected_text
+                } else {
+                    th.text_primary
+                }),
+        )
+        .truncate()
+        .selectable(false),
+    );
+
+    (resp.clicked(), chev_resp.clicked(), hovered)
+}
+
 fn sidebar_drive_row(
     ui: &mut egui::Ui,
     label: &str,
@@ -3204,9 +3446,10 @@ fn sidebar_drive_row(
     free_bytes: u64,
     total_bytes: u64,
     selected: bool,
+    expanded: bool,
     is_dragging: bool,
     th: &ThemeColors,
-) -> (bool, bool, egui::Response) {
+) -> (bool, bool, bool, egui::Response) {
     let has_space = total_bytes > 0;
     let h = if has_space { 48.0 } else { 26.0 };
     let w = ui.available_width();
@@ -3228,11 +3471,18 @@ fn sidebar_drive_row(
             .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
     }
 
+    let chev_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 1.0, rect.top() + 3.0),
+        Vec2::new(16.0, 20.0),
+    );
+    let chev_resp = ui.interact(chev_rect, resp.id.with("dchev"), Sense::click());
+
     let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
+    draw_tree_chevron(&p, chev_rect.center(), expanded, th.text_secondary);
 
     // Top row: icon + drive label
     let icon_rect = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 6.0, rect.top() + 5.0),
+        egui::pos2(chev_rect.right() + 2.0, rect.top() + 5.0),
         Vec2::splat(17.0),
     );
     if let Some(id) = tex_id {
@@ -3244,7 +3494,7 @@ fn sidebar_drive_row(
         );
     }
 
-    let text_left = rect.left() + 30.0;
+    let text_left = icon_rect.right() + 6.0;
     let label_rect = egui::Rect::from_min_max(
         egui::pos2(text_left, rect.top() + 3.0),
         egui::pos2((rect.right() - 6.0).max(text_left + 10.0), rect.top() + 23.0),
@@ -3323,7 +3573,7 @@ fn sidebar_drive_row(
         resp = resp.on_hover_text(format!("{label}\n{info_str} ({pct}% used)"));
     }
 
-    (resp.clicked(), hovered, resp)
+    (resp.clicked(), chev_resp.clicked(), hovered, resp)
 }
 
 fn sidebar_row(
@@ -4115,41 +4365,71 @@ impl FastExplorerApp {
             return;
         }
 
+        let th = self.theme();
+        let (menu_bg, menu_border, menu_text, hover_bg, sep_col) = if th.light {
+            (
+                Color32::from_rgb(255, 255, 255),
+                Color32::from_rgb(224, 227, 234),
+                Color32::from_rgb(17, 17, 20),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                Color32::from_rgb(232, 235, 240),
+            )
+        } else {
+            (
+                Color32::from_rgb(40, 40, 44),
+                Color32::from_rgb(68, 68, 74),
+                Color32::from_rgb(240, 240, 245),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                Color32::from_rgb(60, 60, 66),
+            )
+        };
+
         let mut close = false;
         let can_paste = !self.clipboard_paths.is_empty() || get_clipboard_files().is_some();
         let area_resp = egui::Area::new(egui::Id::new("bg_context_menu"))
             .fixed_pos(pos)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                egui::Frame::menu(ui.style())
-                    .fill(Color32::from_rgb(42, 42, 46))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(72, 72, 78)))
-                    .rounding(Rounding::same(6.0))
+                egui::Frame::none()
+                    .fill(menu_bg)
+                    .stroke(Stroke::new(1.0_f32, menu_border))
+                    .rounding(Rounding::same(12.0))
                     .inner_margin(egui::Margin::same(6.0))
+                    .shadow(egui::Shadow {
+                        offset: Vec2::new(0.0, 6.0),
+                        blur: 18.0,
+                        spread: 0.0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, if th.light { 28 } else { 80 }),
+                    })
                     .show(ui, |ui| {
-                        ui.set_min_width(185.0);
-                        if can_paste && ui.button("Paste (Ctrl+V)").clicked() {
+                        ui.set_min_width(196.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        if can_paste && clean_menu_item(ui, "Paste (Ctrl+V)", menu_text, hover_bg) {
                             self.paste_clipboard();
                             close = true;
                         }
-                        if ui.button("New folder (Ctrl+Shift+N)").clicked() {
+                        if clean_menu_item(ui, "New folder (Ctrl+Shift+N)", menu_text, hover_bg) {
                             self.create_new_folder();
                             close = true;
                         }
-                        if ui.button("Refresh (F5)").clicked() {
+                        if clean_menu_item(ui, "Refresh (F5)", menu_text, hover_bg) {
                             self.refresh();
                             close = true;
                         }
-                        ui.separator();
-                        if ui.button("Open in Terminal").clicked() {
+                        let (sep_r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 7.0), Sense::hover());
+                        ui.painter().line_segment(
+                            [egui::pos2(sep_r.left() + 6.0, sep_r.center().y), egui::pos2(sep_r.right() - 6.0, sep_r.center().y)],
+                            Stroke::new(1.0_f32, sep_col),
+                        );
+                        if clean_menu_item(ui, "Open in Terminal", menu_text, hover_bg) {
                             open_in_terminal(&self.current_path);
                             close = true;
                         }
-                        if ui.button("Open in Windows Explorer").clicked() {
+                        if clean_menu_item(ui, "Open in Windows Explorer", menu_text, hover_bg) {
                             open_in_windows_explorer(&self.current_path);
                             close = true;
                         }
-                        if ui.button("Properties").clicked() {
+                        if clean_menu_item(ui, "Properties", menu_text, hover_bg) {
                             show_properties_dialog(&self.current_path);
                             close = true;
                         }
@@ -4165,6 +4445,22 @@ impl FastExplorerApp {
             self.bg_menu_pos = None;
         }
     }
+}
+
+fn clean_menu_item(ui: &mut egui::Ui, label: &str, text_color: Color32, hover_bg: Color32) -> bool {
+    let w = ui.available_width().max(160.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, Rounding::same(7.0), hover_bg);
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(13.0),
+        text_color,
+    );
+    resp.clicked()
 }
 
 fn pins_config_path() -> Option<PathBuf> {
