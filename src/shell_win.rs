@@ -6,14 +6,17 @@ use windows::core::{PCWSTR, HSTRING};
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
-use windows::Win32::Foundation::{HANDLE, HWND, MAX_PATH, POINT, SIZE};
+use windows::Win32::Foundation::{HANDLE, HWND, MAX_PATH, POINT, SIZE, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW,
+    FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
+    GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW, FILE_NOTIFY_CHANGE_DIR_NAME,
+    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
 };
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
@@ -972,4 +975,97 @@ pub fn preview_with_peek(path: &Path) -> bool {
         }
     }
     false
+}
+
+pub fn spawn_dir_watcher(
+    bg_refresh_tx: crossbeam_channel::Sender<()>,
+    on_change: impl Fn() + Send + 'static,
+) -> crossbeam_channel::Sender<PathBuf> {
+    let (watch_tx, watch_rx) = crossbeam_channel::unbounded::<PathBuf>();
+    std::thread::spawn(move || {
+        let mut current_handle: Option<HANDLE> = None;
+        let mut current_dir: Option<PathBuf> = None;
+        let flags = FILE_NOTIFY_CHANGE_FILE_NAME
+            | FILE_NOTIFY_CHANGE_DIR_NAME
+            | FILE_NOTIFY_CHANGE_SIZE
+            | FILE_NOTIFY_CHANGE_LAST_WRITE;
+
+        loop {
+            let mut disconnected = false;
+            let mut latest_dir: Option<PathBuf> = None;
+            loop {
+                match watch_rx.try_recv() {
+                    Ok(p) => latest_dir = Some(p),
+                    Err(crossbeam_channel::TryRecvError::Empty) => break,
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                }
+            }
+            if disconnected {
+                if let Some(h) = current_handle.take() {
+                    unsafe {
+                        let _ = FindCloseChangeNotification(h);
+                    }
+                }
+                break;
+            }
+
+            if let Some(new_dir) = latest_dir {
+                if current_dir.as_ref() != Some(&new_dir) {
+                    if let Some(h) = current_handle.take() {
+                        unsafe {
+                            let _ = FindCloseChangeNotification(h);
+                        }
+                    }
+                    current_dir = Some(new_dir.clone());
+                    if new_dir.is_dir() {
+                        let wide = to_wide(new_dir.as_os_str());
+                        if let Ok(h) =
+                            unsafe { FindFirstChangeNotificationW(PCWSTR(wide.as_ptr()), false, flags) }
+                        {
+                            if !h.is_invalid() {
+                                current_handle = Some(h);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(h) = current_handle {
+                let wait = unsafe { WaitForSingleObject(h, 250) };
+                if wait == WAIT_OBJECT_0 {
+                    // Debounce burst writes (e.g., Word/Office temp save + rename)
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    unsafe {
+                        let _ = FindNextChangeNotification(h);
+                        while WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                            let _ = FindNextChangeNotification(h);
+                        }
+                    }
+                    let _ = bg_refresh_tx.send(());
+                    on_change();
+                }
+            } else {
+                match watch_rx.recv() {
+                    Ok(new_dir) => {
+                        current_dir = Some(new_dir.clone());
+                        if new_dir.is_dir() {
+                            let wide = to_wide(new_dir.as_os_str());
+                            if let Ok(h) = unsafe {
+                                FindFirstChangeNotificationW(PCWSTR(wide.as_ptr()), false, flags)
+                            } {
+                                if !h.is_invalid() {
+                                    current_handle = Some(h);
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    });
+    watch_tx
 }

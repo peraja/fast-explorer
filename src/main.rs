@@ -27,8 +27,8 @@ use shell_win::{
     get_drives, get_known_folders, is_archive_path, is_image_path, is_vk_down,
     move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal, open_in_windows_explorer,
     open_with_dialog, open_with_shell, permanently_delete_many, preview_with_peek,
-    set_clipboard_files, set_desktop_background, show_properties_dialog, start_os_files_drag,
-    transfer_items_with_shell, SidebarPlace,
+    set_clipboard_files, set_desktop_background, show_properties_dialog, spawn_dir_watcher,
+    start_os_files_drag, transfer_items_with_shell, SidebarPlace,
 };
 
 #[derive(Clone, Copy)]
@@ -245,6 +245,8 @@ struct FastExplorerApp {
     has_notepad_pp: bool,
     bg_refresh_tx: Sender<()>,
     bg_refresh_rx: Receiver<()>,
+    watch_tx: Sender<PathBuf>,
+    was_focused: bool,
     bg_menu_pos: Option<egui::Pos2>,
     was_ctrl_v_down: bool,
 
@@ -282,6 +284,11 @@ impl FastExplorerApp {
             cc.egui_ctx.clone(),
         );
         let (bg_refresh_tx, bg_refresh_rx) = unbounded();
+        let repaint_ctx = cc.egui_ctx.clone();
+        let watch_tx = spawn_dir_watcher(bg_refresh_tx.clone(), move || {
+            repaint_ctx.request_repaint();
+        });
+        let _ = watch_tx.send(initial_path.clone());
         let has_notepad_pp = find_notepad_pp().is_some();
         let folder_prefs = load_folder_prefs();
 
@@ -372,6 +379,8 @@ impl FastExplorerApp {
             has_notepad_pp,
             bg_refresh_tx,
             bg_refresh_rx,
+            watch_tx,
+            was_focused: true,
             bg_menu_pos: None,
             was_ctrl_v_down: false,
 
@@ -502,9 +511,26 @@ impl FastExplorerApp {
         }
         self.collapsed_groups.clear();
 
+        let _ = self.watch_tx.send(path.clone());
         let _ = self.dir_tx.send(LoadDirReq {
             seq: self.dir_seq,
             path,
+        });
+    }
+
+    fn silent_refresh(&mut self) {
+        if self.loading
+            || self.is_searching()
+            || self.renaming_path.is_some()
+            || !self.dragging_paths.is_empty()
+            || self.marquee_start.is_some()
+        {
+            return;
+        }
+        self.dir_seq += 1;
+        let _ = self.dir_tx.send(LoadDirReq {
+            seq: self.dir_seq,
+            path: self.current_path.clone(),
         });
     }
 
@@ -700,7 +726,7 @@ impl FastExplorerApp {
             need_refresh = true;
         }
         if need_refresh {
-            self.refresh();
+            self.silent_refresh();
         }
 
         // If user is searching while background indexing is still running, refresh results as index grows
@@ -4145,6 +4171,11 @@ impl eframe::App for FastExplorerApp {
             self.backdrop_applied = true;
         }
         self.drop_target_dir = None;
+        let is_focused = ctx.input(|i| i.focused);
+        if is_focused && !self.was_focused {
+            self.silent_refresh();
+        }
+        self.was_focused = is_focused;
         self.poll_workers(ctx);
         self.handle_shortcuts(ctx);
         self.render_top_bar(ctx);

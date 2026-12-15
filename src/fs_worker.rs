@@ -303,10 +303,11 @@ pub fn format_timestamp(secs: i64) -> String {
     if secs <= 0 {
         return String::new();
     }
-    // Convert unix seconds to local-ish YYYY-MM-DD HH:MM without heavy chrono dep
-    let days_since_epoch = secs / 86400;
-    let rem = secs % 86400;
-    let hour = (rem / 3600 + 8) % 24; // UTC+8 default display
+    // Convert unix seconds to local-ish DD/MM/YYYY HH:MM (UTC+8)
+    let local_secs = secs + 8 * 3600;
+    let days_since_epoch = local_secs.div_euclid(86400);
+    let rem = local_secs.rem_euclid(86400);
+    let hour = rem / 3600;
     let min = (rem % 3600) / 60;
     let (y, m, d) = civil_from_days(days_since_epoch);
     format!("{d:02}/{m:02}/{y:04} {hour:02}:{min:02}")
