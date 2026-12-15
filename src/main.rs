@@ -249,6 +249,7 @@ struct FastExplorerApp {
     was_focused: bool,
     bg_menu_pos: Option<egui::Pos2>,
     was_ctrl_v_down: bool,
+    was_del_down: bool,
 
     // Channels
     dir_tx: Sender<LoadDirReq>,
@@ -383,6 +384,7 @@ impl FastExplorerApp {
             was_focused: true,
             bg_menu_pos: None,
             was_ctrl_v_down: false,
+            was_del_down: false,
 
             dir_tx,
             dir_rx,
@@ -1227,6 +1229,10 @@ impl FastExplorerApp {
         let deleted_set: HashSet<PathBuf> = targets.into_iter().collect();
         self.all_entries.retain(|e| !deleted_set.contains(&e.path));
         self.search_results.retain(|e| !deleted_set.contains(&e.path));
+        self.clipboard_paths.retain(|p| !deleted_set.contains(p));
+        if self.clipboard_paths.is_empty() {
+            self.clipboard_cut = false;
+        }
         self.selected_paths.clear();
         self.rebuild_filtered_indices();
         self.rebuild_display_rows();
@@ -1333,6 +1339,12 @@ impl FastExplorerApp {
         if input.modifiers == (Modifiers::CTRL | Modifiers::SHIFT) && input.key_pressed(Key::N) {
             self.create_new_folder();
         }
+        let ctrl_down = is_vk_down(0x11); // VK_CONTROL
+        let shift_down = is_vk_down(0x10); // VK_SHIFT
+        let del_down = is_vk_down(0x2E); // VK_DELETE
+        let shift_del_edge = shift_down && del_down && !self.was_del_down;
+        self.was_del_down = del_down;
+
         let mut do_copy = false;
         let mut do_cut = false;
         let mut do_paste = false;
@@ -1340,7 +1352,8 @@ impl FastExplorerApp {
             for ev in &input.events {
                 match ev {
                     egui::Event::Copy => do_copy = true,
-                    egui::Event::Cut => do_cut = true,
+                    // egui-winit maps Shift+Delete to Event::Cut on Windows; only treat as Cut when Shift/Delete aren't held
+                    egui::Event::Cut if !shift_down && !del_down => do_cut = true,
                     egui::Event::Paste(_) => do_paste = true,
                     _ => {}
                 }
@@ -1370,8 +1383,6 @@ impl FastExplorerApp {
                 self.clipboard_cut = true;
             }
         }
-        let ctrl_down = is_vk_down(0x11); // VK_CONTROL
-        let shift_down = is_vk_down(0x10); // VK_SHIFT
         let v_down = is_vk_down(0x56); // VK_V
         let ctrl_v_edge = ctrl_down && !shift_down && v_down && !self.was_ctrl_v_down;
         self.was_ctrl_v_down = ctrl_down && v_down;
@@ -1398,8 +1409,12 @@ impl FastExplorerApp {
                 self.focus_rename = true;
             }
         }
-        if input.key_pressed(Key::Delete) && self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
-            self.delete_selected_and_advance(input.modifiers.shift);
+        if input.focused && self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
+            if shift_del_edge {
+                self.delete_selected_and_advance(true);
+            } else if !shift_down && input.key_pressed(Key::Delete) {
+                self.delete_selected_and_advance(false);
+            }
         }
         if input.key_pressed(Key::Backspace)
             && self.renaming_path.is_none()
