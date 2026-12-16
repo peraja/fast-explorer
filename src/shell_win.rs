@@ -39,9 +39,10 @@ use windows::Win32::UI::Shell::{
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetForegroundWindow, GetIconInfo, IsZoomed, ShowWindow, SystemParametersInfoW,
-    HICON, ICONINFO, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_MAXIMIZE,
-    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    DestroyIcon, GetForegroundWindow, GetIconInfo, GetSystemMetrics, IsZoomed, ShowWindow,
+    SystemParametersInfoW, HICON, ICONINFO, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
+    SPIF_UPDATEINIFILE, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SW_MAXIMIZE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 #[derive(Clone, Debug)]
@@ -943,17 +944,9 @@ pub fn render_pdf_page(path: &Path, page_index: u32, target_width: u32) -> Optio
 }
 
 pub fn apply_window_backdrop(light_mode: bool) {
-    #[repr(C)]
-    struct Margins {
-        left: i32,
-        right: i32,
-        top: i32,
-        bottom: i32,
-    }
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, val: *const u32, sz: u32) -> i32;
-        fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const Margins) -> i32;
     }
     extern "system" {
         fn GetActiveWindow() -> isize;
@@ -963,20 +956,124 @@ pub fn apply_window_backdrop(light_mode: bool) {
         if hwnd == 0 {
             return;
         }
-        let margins = Margins {
-            left: -1,
-            right: -1,
-            top: -1,
-            bottom: -1,
-        };
-        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let dark: u32 = if light_mode { 0 } else { 1 };
         let _ = DwmSetWindowAttribute(hwnd, 20, &dark, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
         let corner: u32 = 2; // DWMWCP_ROUND
         let _ = DwmSetWindowAttribute(hwnd, 33, &corner, 4);
-        let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW (frosted Acrylic blur)
+        let backdrop: u32 = 0; // Solid opaque surface; Liquid Glass blur is rendered cleanly in-app from wallpaper
         let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop, 4);
     }
+}
+
+pub fn get_primary_screen_size() -> (f32, f32) {
+    unsafe {
+        let w = GetSystemMetrics(SM_CXSCREEN).max(1) as f32;
+        let h = GetSystemMetrics(SM_CYSCREEN).max(1) as f32;
+        (w, h)
+    }
+}
+
+fn box_blur_rgba(src: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    if w == 0 || h == 0 || radius == 0 {
+        return src.to_vec();
+    }
+    let mut tmp = vec![0u8; src.len()];
+    let mut dst = vec![0u8; src.len()];
+    let r = radius as isize;
+    let diam = (2 * radius + 1) as u32;
+
+    // Horizontal pass
+    for y in 0..h {
+        let row = y * w;
+        for x in 0..w {
+            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+            for dx in -r..=r {
+                let sx = (x as isize + dx).clamp(0, (w - 1) as isize) as usize;
+                let idx = (row + sx) * 4;
+                sr += src[idx] as u32;
+                sg += src[idx + 1] as u32;
+                sb += src[idx + 2] as u32;
+            }
+            let out = (row + x) * 4;
+            tmp[out] = (sr / diam) as u8;
+            tmp[out + 1] = (sg / diam) as u8;
+            tmp[out + 2] = (sb / diam) as u8;
+            tmp[out + 3] = 255;
+        }
+    }
+
+    // Vertical pass
+    for y in 0..h {
+        for x in 0..w {
+            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+            for dy in -r..=r {
+                let sy = (y as isize + dy).clamp(0, (h - 1) as isize) as usize;
+                let idx = (sy * w + x) * 4;
+                sr += tmp[idx] as u32;
+                sg += tmp[idx + 1] as u32;
+                sb += tmp[idx + 2] as u32;
+            }
+            let out = (y * w + x) * 4;
+            dst[out] = (sr / diam) as u8;
+            dst[out + 1] = (sg / diam) as u8;
+            dst[out + 2] = (sb / diam) as u8;
+            dst[out + 3] = 255;
+        }
+    }
+    dst
+}
+
+pub fn load_blurred_wallpaper() -> Option<IconRgba> {
+    let mut buf = vec![0u16; 520];
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETDESKWALLPAPER,
+            buf.len() as u32,
+            Some(buf.as_mut_ptr() as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+        .is_ok()
+    };
+    let mut wp_path = if ok {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let s = String::from_utf16_lossy(&buf[..len]);
+        PathBuf::from(s)
+    } else {
+        PathBuf::new()
+    };
+
+    if !wp_path.is_file() {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let tc = PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Themes")
+                .join("TranscodedWallpaper");
+            if tc.is_file() {
+                wp_path = tc;
+            }
+        }
+    }
+
+    if wp_path.is_file() {
+        unsafe {
+            let _ = OleInitialize(None);
+        }
+        if let Some(raw) = extract_shell_thumbnail(&wp_path, 160) {
+            if raw.width > 4 && raw.height > 4 {
+                // 3-pass separable box blur (~90px Gaussian equivalent at 1080p)
+                let p1 = box_blur_rgba(&raw.pixels, raw.width, raw.height, 8);
+                let p2 = box_blur_rgba(&p1, raw.width, raw.height, 8);
+                let p3 = box_blur_rgba(&p2, raw.width, raw.height, 6);
+                return Some(IconRgba {
+                    width: raw.width,
+                    height: raw.height,
+                    pixels: p3,
+                });
+            }
+        }
+    }
+    None
 }
 
 pub fn minimize_active_window() {

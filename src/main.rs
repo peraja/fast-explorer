@@ -24,12 +24,13 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     apply_window_backdrop, compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files,
-    get_drives, get_known_folders, is_active_window_maximized, is_archive_path, is_image_path,
-    is_vk_down, maximize_active_window, minimize_active_window, move_many_to_recycle_bin,
-    open_in_notepad_pp, open_in_terminal, open_in_windows_explorer, open_with_dialog,
-    open_with_shell, permanently_delete_many, preview_with_peek, set_clipboard_files,
-    set_desktop_background, show_properties_dialog, spawn_dir_watcher, start_os_files_drag,
-    toggle_maximize_active_window, transfer_items_with_shell, SidebarPlace,
+    get_drives, get_known_folders, get_primary_screen_size, is_active_window_maximized,
+    is_archive_path, is_image_path, is_vk_down, load_blurred_wallpaper, maximize_active_window,
+    minimize_active_window, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
+    open_in_windows_explorer, open_with_dialog, open_with_shell, permanently_delete_many,
+    preview_with_peek, set_clipboard_files, set_desktop_background, show_properties_dialog,
+    spawn_dir_watcher, start_os_files_drag, toggle_maximize_active_window,
+    transfer_items_with_shell, IconRgba, SidebarPlace,
 };
 
 #[derive(Clone, Copy)]
@@ -64,50 +65,50 @@ impl ThemeColors {
         if light {
             Self {
                 light: true,
-                top_bar_fill: Color32::from_rgba_unmultiplied(245, 247, 250, 175),
-                top_bar_stroke: Color32::from_rgba_unmultiplied(210, 215, 225, 160),
-                sidebar_fill: Color32::from_rgba_unmultiplied(240, 243, 249, 135),
-                sidebar_stroke: Color32::from_rgba_unmultiplied(212, 217, 228, 150),
-                outer_fill: Color32::from_rgba_unmultiplied(242, 244, 248, 170),
+                top_bar_fill: Color32::from_rgba_unmultiplied(246, 248, 252, 185),
+                top_bar_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 195),
+                sidebar_fill: Color32::from_rgba_unmultiplied(242, 246, 252, 165),
+                sidebar_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 185),
+                outer_fill: Color32::from_rgba_unmultiplied(244, 247, 252, 175),
                 card_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 232),
-                card_stroke: Color32::from_rgba_unmultiplied(216, 220, 230, 185),
-                header_fill: Color32::from_rgba_unmultiplied(249, 250, 253, 235),
-                status_fill: Color32::from_rgba_unmultiplied(245, 247, 250, 195),
-                preview_fill: Color32::from_rgba_unmultiplied(235, 239, 246, 220),
-                text_primary: Color32::from_rgb(24, 26, 32),
-                text_secondary: Color32::from_rgb(88, 96, 110),
-                text_muted: Color32::from_rgb(112, 120, 134),
+                card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 225),
+                header_fill: Color32::from_rgba_unmultiplied(250, 251, 254, 238),
+                status_fill: Color32::from_rgba_unmultiplied(246, 248, 252, 200),
+                preview_fill: Color32::from_rgba_unmultiplied(238, 242, 248, 215),
+                text_primary: Color32::from_rgb(22, 24, 30),
+                text_secondary: Color32::from_rgb(84, 92, 106),
+                text_muted: Color32::from_rgb(108, 116, 130),
                 row_selected: Color32::from_rgb(29, 112, 236),
                 row_selected_stroke: Color32::from_rgb(29, 112, 236),
                 row_selected_text: Color32::WHITE,
-                row_hover: Color32::from_rgba_unmultiplied(15, 23, 42, 12),
-                row_zebra: Color32::from_rgba_unmultiplied(15, 23, 42, 5),
+                row_hover: Color32::from_rgba_unmultiplied(15, 23, 42, 11),
+                row_zebra: Color32::TRANSPARENT,
                 sidebar_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 215),
-                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 120),
+                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 115),
                 modal_fill: Color32::from_rgb(255, 255, 255),
                 modal_stroke: Color32::from_rgb(218, 222, 230),
             }
         } else {
             Self {
                 light: false,
-                top_bar_fill: Color32::from_rgba_unmultiplied(28, 30, 35, 190),
-                top_bar_stroke: Color32::from_rgba_unmultiplied(64, 67, 76, 150),
-                sidebar_fill: Color32::from_rgba_unmultiplied(20, 22, 26, 140),
-                sidebar_stroke: Color32::from_rgba_unmultiplied(60, 63, 72, 145),
-                outer_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 185),
-                card_fill: Color32::from_rgba_unmultiplied(30, 31, 36, 232),
-                card_stroke: Color32::from_rgba_unmultiplied(62, 65, 74, 170),
-                header_fill: Color32::from_rgba_unmultiplied(34, 35, 42, 235),
-                status_fill: Color32::from_rgba_unmultiplied(28, 30, 35, 200),
-                preview_fill: Color32::from_rgba_unmultiplied(30, 32, 38, 220),
+                top_bar_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 202),
+                top_bar_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+                sidebar_fill: Color32::from_rgba_unmultiplied(16, 18, 22, 188),
+                sidebar_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+                outer_fill: Color32::from_rgba_unmultiplied(20, 22, 26, 205),
+                card_fill: Color32::from_rgba_unmultiplied(28, 29, 34, 236),
+                card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
+                header_fill: Color32::from_rgba_unmultiplied(33, 34, 40, 240),
+                status_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 210),
+                preview_fill: Color32::from_rgba_unmultiplied(26, 28, 34, 224),
                 text_primary: Color32::from_rgb(238, 240, 245),
                 text_secondary: Color32::from_rgb(162, 166, 176),
                 text_muted: Color32::from_rgb(140, 144, 154),
                 row_selected: Color32::from_rgb(29, 112, 236),
                 row_selected_stroke: Color32::from_rgb(80, 165, 255),
                 row_selected_text: Color32::WHITE,
-                row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-                row_zebra: Color32::from_rgba_unmultiplied(255, 255, 255, 6),
+                row_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                row_zebra: Color32::TRANSPARENT,
                 sidebar_selected: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
                 sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 12),
                 modal_fill: Color32::from_rgb(36, 38, 44),
@@ -342,6 +343,9 @@ struct FastExplorerApp {
     // GPU Texture Cache
     textures: HashMap<String, TextureHandle>,
     requested_icons: HashSet<String>,
+    wallpaper_rx: Receiver<IconRgba>,
+    wallpaper_tex: Option<TextureHandle>,
+    screen_size: (f32, f32),
 }
 
 impl FastExplorerApp {
@@ -369,6 +373,15 @@ impl FastExplorerApp {
             cc.egui_ctx.clone(),
         );
         let (bg_refresh_tx, bg_refresh_rx) = unbounded();
+        let (wallpaper_tx, wallpaper_rx) = unbounded();
+        let wp_ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || {
+            if let Some(wp) = load_blurred_wallpaper() {
+                let _ = wallpaper_tx.send(wp);
+                wp_ctx.request_repaint();
+            }
+        });
+        let screen_size = get_primary_screen_size();
         let repaint_ctx = cc.egui_ctx.clone();
         let watch_tx = spawn_dir_watcher(bg_refresh_tx.clone(), move || {
             repaint_ctx.request_repaint();
@@ -489,6 +502,9 @@ impl FastExplorerApp {
 
             textures: HashMap::new(),
             requested_icons: HashSet::new(),
+            wallpaper_rx,
+            wallpaper_tex: None,
+            screen_size,
         };
 
         // Load embedded macOS-style folder & drive icons (zero external dependencies)
@@ -994,6 +1010,15 @@ impl FastExplorerApp {
                 self.last_indexed_count_for_search = cur_count;
                 self.rebuild_filter();
             }
+        }
+
+        if let Ok(wp) = self.wallpaper_rx.try_recv() {
+            let img = ColorImage::from_rgba_unmultiplied([wp.width, wp.height], &wp.pixels);
+            self.wallpaper_tex = Some(ctx.load_texture(
+                "liquid_glass_wallpaper",
+                img,
+                TextureOptions::LINEAR,
+            ));
         }
 
         // Upload up to 32 new icon/thumbnail textures per frame so UI stays 120fps
@@ -3959,11 +3984,16 @@ fn sidebar_tree_folder_row(
             Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
         );
     } else if selected {
+        let pill_stroke = if th.light {
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 245))
+        } else {
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58))
+        };
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), th.sidebar_selected);
+            .rect(rect, Rounding::same(8.0), th.sidebar_selected, pill_stroke);
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
+            .rect_filled(rect, Rounding::same(8.0), th.sidebar_hover);
     }
 
     let indent = (depth as f32 * 13.0).min(78.0);
@@ -4042,11 +4072,16 @@ fn sidebar_drive_row(
             Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
         );
     } else if selected {
+        let pill_stroke = if th.light {
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 245))
+        } else {
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58))
+        };
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), th.sidebar_selected);
+            .rect(rect, Rounding::same(8.0), th.sidebar_selected, pill_stroke);
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
+            .rect_filled(rect, Rounding::same(8.0), th.sidebar_hover);
     }
 
     let chev_rect = egui::Rect::from_min_size(
@@ -4288,11 +4323,16 @@ fn sidebar_row(
             Stroke::new(1.5_f32, Color32::from_rgb(10, 132, 255)),
         );
     } else if selected {
+        let pill_stroke = if th.light {
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 245))
+        } else {
+            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 58))
+        };
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), th.sidebar_selected);
+            .rect(rect, Rounding::same(8.0), th.sidebar_selected, pill_stroke);
     } else if hovered {
         ui.painter()
-            .rect_filled(rect, Rounding::same(6.0), th.sidebar_hover);
+            .rect_filled(rect, Rounding::same(8.0), th.sidebar_hover);
     }
     let text_right_pad = if show_pin_badge { 22.0 } else { 4.0 };
     let content_rect = egui::Rect::from_min_max(
@@ -4931,9 +4971,9 @@ fn show_item_context_menu(
 impl eframe::App for FastExplorerApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if self.light_mode {
-            [242.0 / 255.0, 244.0 / 255.0, 248.0 / 255.0, 0.72]
+            [236.0 / 255.0, 241.0 / 255.0, 248.0 / 255.0, 1.0]
         } else {
-            [22.0 / 255.0, 24.0 / 255.0, 28.0 / 255.0, 0.78]
+            [18.0 / 255.0, 20.0 / 255.0, 24.0 / 255.0, 1.0]
         }
     }
 
@@ -4946,6 +4986,26 @@ impl eframe::App for FastExplorerApp {
                 maximize_active_window();
             }
             self.backdrop_applied = true;
+        }
+        // Paint screen-aligned blurred desktop wallpaper behind all panels (Liquid Glass / Mica effect without leaking windows behind)
+        if let Some(tex) = &self.wallpaper_tex {
+            let screen_rect = ctx.screen_rect();
+            let ppp = ctx.pixels_per_point().max(0.5);
+            let uv = ctx.input(|i| i.viewport().outer_rect).map(|outer| {
+                let sw = (self.screen_size.0 / ppp).max(1.0);
+                let sh = (self.screen_size.1 / ppp).max(1.0);
+                let u0 = (outer.left() / sw).clamp(0.0, 1.0);
+                let v0 = (outer.top() / sh).clamp(0.0, 1.0);
+                let u1 = (outer.right() / sw).clamp(0.0, 1.0);
+                let v1 = (outer.bottom() / sh).clamp(0.0, 1.0);
+                egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1.max(u0 + 0.05), v1.max(v0 + 0.05)))
+            }).unwrap_or(egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+            ctx.layer_painter(egui::LayerId::background()).image(
+                tex.id(),
+                screen_rect,
+                uv,
+                Color32::WHITE,
+            );
         }
         let (vp_max, inner_sz, close_req) = ctx.input(|i| {
             (
@@ -5611,7 +5671,6 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_decorations(false)
-        .with_transparent(true)
         .with_title("Fast Explorer")
         .with_icon(icon);
     if settings.maximized {
