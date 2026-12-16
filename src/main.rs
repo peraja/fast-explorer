@@ -23,16 +23,24 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    apply_window_backdrop, compress_to_zip, disable_win_e_handler, enable_win_e_handler,
-    extract_archive, find_notepad_pp, get_clipboard_files, get_drives, get_known_folders,
-    get_primary_screen_size, is_active_window_maximized, is_archive_path, is_image_path,
-    is_vk_down, is_win_e_enabled, load_blurred_wallpaper, maximize_active_window,
-    minimize_active_window, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
-    open_in_windows_explorer, open_with_dialog, open_with_shell, permanently_delete_many,
-    preview_with_peek, run_uninstall_cleanup, set_clipboard_files, set_desktop_background,
-    show_properties_dialog, spawn_dir_watcher, start_os_files_drag, sync_win_e_copy_if_enabled,
-    toggle_maximize_active_window, transfer_items_with_shell, IconRgba, SidebarPlace,
+    apply_window_backdrop, check_for_github_update, cleanup_old_exe_on_startup, compress_to_zip,
+    disable_win_e_handler, download_and_install_update, enable_win_e_handler, extract_archive,
+    find_notepad_pp, get_clipboard_files, get_drives, get_known_folders, get_primary_screen_size,
+    is_active_window_maximized, is_archive_path, is_image_path, is_vk_down, is_win_e_enabled,
+    load_blurred_wallpaper, maximize_active_window, minimize_active_window,
+    move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal, open_in_windows_explorer,
+    open_with_dialog, open_with_shell, permanently_delete_many, preview_with_peek,
+    run_uninstall_cleanup, set_clipboard_files, set_desktop_background, show_properties_dialog,
+    spawn_dir_watcher, start_os_files_drag, sync_win_e_copy_if_enabled,
+    toggle_maximize_active_window, transfer_items_with_shell, IconRgba, SidebarPlace, UpdateInfo,
 };
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+enum UpdateEvent {
+    CheckDone(Result<Option<UpdateInfo>, String>, bool),
+    InstallDone(Result<(), String>),
+}
 
 #[derive(Clone, Copy)]
 struct ThemeColors {
@@ -306,6 +314,13 @@ struct FastExplorerApp {
     setup_done: bool,
     win_e_enabled: bool,
     setup_status_err: Option<String>,
+    update_tx: Sender<UpdateEvent>,
+    update_rx: Receiver<UpdateEvent>,
+    available_update: Option<UpdateInfo>,
+    show_update_modal: bool,
+    update_busy: bool,
+    update_status: Option<(String, Instant)>,
+    update_err: Option<String>,
 
     // Marquee rubber-band selection state
     marquee_start: Option<egui::Pos2>,
@@ -377,6 +392,17 @@ impl FastExplorerApp {
             cc.egui_ctx.clone(),
         );
         let (bg_refresh_tx, bg_refresh_rx) = unbounded();
+        let (update_tx, update_rx) = unbounded();
+        {
+            let tx = update_tx.clone();
+            let upd_ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1500));
+                let res = check_for_github_update(APP_VERSION);
+                let _ = tx.send(UpdateEvent::CheckDone(res, false));
+                upd_ctx.request_repaint();
+            });
+        }
         let (wallpaper_tx, wallpaper_rx) = unbounded();
         let wp_ctx = cc.egui_ctx.clone();
         std::thread::spawn(move || {
@@ -477,6 +503,13 @@ impl FastExplorerApp {
             setup_done: settings.setup_done,
             win_e_enabled,
             setup_status_err: None,
+            update_tx,
+            update_rx,
+            available_update: None,
+            show_update_modal: false,
+            update_busy: false,
+            update_status: None,
+            update_err: None,
 
             marquee_start: None,
             marquee_base: HashSet::new(),
@@ -1031,6 +1064,50 @@ impl FastExplorerApp {
                 img,
                 TextureOptions::LINEAR,
             ));
+        }
+
+        while let Ok(ev) = self.update_rx.try_recv() {
+            match ev {
+                UpdateEvent::CheckDone(res, manual) => {
+                    self.update_busy = false;
+                    match res {
+                        Ok(Some(info)) => {
+                            self.available_update = Some(info);
+                            self.update_err = None;
+                            if manual {
+                                self.show_update_modal = true;
+                            }
+                        }
+                        Ok(None) => {
+                            self.available_update = None;
+                            if manual {
+                                self.update_status = Some((
+                                    format!("Sudah versi terbaru (v{APP_VERSION})"),
+                                    Instant::now(),
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            if manual {
+                                self.update_status = Some((e, Instant::now()));
+                            }
+                        }
+                    }
+                }
+                UpdateEvent::InstallDone(res) => {
+                    self.update_busy = false;
+                    match res {
+                        Ok(()) => {
+                            self.save_current_app_settings();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            self.update_err = Some(e);
+                        }
+                    }
+                }
+            }
         }
 
         // Upload up to 32 new icon/thumbnail textures per frame so UI stays 120fps
@@ -2055,6 +2132,26 @@ impl FastExplorerApp {
                                 self.win_e_enabled = false;
                             }
                         }
+                        if ui
+                            .button(format!("Cek Update (v{APP_VERSION})"))
+                            .clicked()
+                        {
+                            if self.available_update.is_some() {
+                                self.show_update_modal = true;
+                            } else if !self.update_busy {
+                                self.update_busy = true;
+                                self.update_status =
+                                    Some(("Mengecek update...".to_string(), Instant::now()));
+                                let tx = self.update_tx.clone();
+                                let upd_ctx = ui.ctx().clone();
+                                std::thread::spawn(move || {
+                                    let res = check_for_github_update(APP_VERSION);
+                                    let _ = tx.send(UpdateEvent::CheckDone(res, true));
+                                    upd_ctx.request_repaint();
+                                });
+                            }
+                            ui.close_menu();
+                        }
                     });
                     let group_label = match self.group_by {
                         GroupBy::None => "Group: None",
@@ -2082,6 +2179,23 @@ impl FastExplorerApp {
                         }
                     });
                     ui.separator();
+                    if let Some(upd) = &self.available_update {
+                        let btn = egui::Button::new(
+                            RichText::new(format!("⬇ v{}", upd.version))
+                                .size(11.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(29, 112, 236))
+                        .rounding(Rounding::same(6.0));
+                        if ui
+                            .add(btn)
+                            .on_hover_text("Update baru tersedia — klik untuk memperbarui")
+                            .clicked()
+                        {
+                            self.show_update_modal = true;
+                        }
+                    }
                     if split_view_button(ui, self.split_enabled, &th)
                         .on_hover_text("2 Folder Berdampingan / Split View (Ctrl+\\)")
                         .clicked()
@@ -3872,6 +3986,16 @@ impl FastExplorerApp {
                         ui.spinner();
                         ui.label(RichText::new("Loading...").size(12.0));
                     }
+                    if let Some((msg, at)) = &self.update_status {
+                        if at.elapsed() < Duration::from_secs(5) {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(msg)
+                                    .size(12.0)
+                                    .color(Color32::from_rgb(29, 112, 236)),
+                            );
+                        }
+                    }
                     if self.selected_paths.len() > 1 {
                         let total_bytes: u64 = self
                             .active_entries()
@@ -5090,11 +5214,134 @@ impl eframe::App for FastExplorerApp {
         self.render_quick_look(ctx);
         self.render_bg_context_menu(ctx);
         self.render_welcome_setup(ctx);
+        self.render_update_modal(ctx);
         self.handle_drag_and_drop(ctx);
     }
 }
 
 impl FastExplorerApp {
+    fn render_update_modal(&mut self, ctx: &egui::Context) {
+        if !self.show_update_modal {
+            return;
+        }
+        let Some(upd) = self.available_update.clone() else {
+            self.show_update_modal = false;
+            return;
+        };
+        let th = self.theme();
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("update_modal_backdrop"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    r,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 115),
+                );
+            });
+
+        egui::Window::new("Update Fast Explorer")
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(430.0, 290.0))
+            .order(egui::Order::Tooltip)
+            .frame(
+                egui::Frame::none()
+                    .fill(th.modal_fill)
+                    .stroke(Stroke::new(1.0_f32, th.modal_stroke))
+                    .rounding(Rounding::same(14.0))
+                    .inner_margin(egui::Margin::same(22.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 10.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(format!("Update Tersedia: v{}", upd.version))
+                        .size(17.5)
+                        .strong()
+                        .color(th.text_primary),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("Versi saat ini: v{APP_VERSION}  →  Terbaru: v{}", upd.version))
+                        .size(12.5)
+                        .color(th.text_secondary),
+                );
+                ui.add_space(10.0);
+                let notes_preview = if upd.notes.trim().is_empty() {
+                    "Pembaruan performa, tampilan, dan perbaikan bug terbaru.".to_string()
+                } else {
+                    upd.notes.chars().take(600).collect::<String>()
+                };
+                egui::ScrollArea::vertical()
+                    .max_height(130.0)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(notes_preview)
+                                .size(12.0)
+                                .color(th.text_secondary),
+                        );
+                    });
+                if let Some(err) = &self.update_err {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(11.5).color(Color32::from_rgb(220, 60, 60)));
+                }
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.update_busy {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("Mengunduh & memasang update...")
+                                .size(12.5)
+                                .color(th.text_primary),
+                        );
+                    } else {
+                        let btn = egui::Button::new(
+                            RichText::new("Update & Restart")
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(29, 112, 236))
+                        .rounding(Rounding::same(8.0))
+                        .min_size(Vec2::new(145.0, 32.0));
+                        if ui.add(btn).clicked() {
+                            self.update_busy = true;
+                            self.update_err = None;
+                            let url = upd.download_url.clone();
+                            let tx = self.update_tx.clone();
+                            let upd_ctx = ctx.clone();
+                            std::thread::spawn(move || {
+                                let res = download_and_install_update(&url);
+                                let _ = tx.send(UpdateEvent::InstallDone(res));
+                                upd_ctx.request_repaint();
+                            });
+                        }
+                        ui.add_space(6.0);
+                        let later = egui::Button::new(
+                            RichText::new("Nanti Saja")
+                                .size(13.0)
+                                .color(th.text_primary),
+                        )
+                        .rounding(Rounding::same(8.0))
+                        .min_size(Vec2::new(92.0, 32.0));
+                        if ui.add(later).clicked() {
+                            self.show_update_modal = false;
+                            self.update_err = None;
+                        }
+                    }
+                });
+            });
+    }
+
     fn render_welcome_setup(&mut self, ctx: &egui::Context) {
         if self.setup_done || self.win_e_enabled {
             return;
@@ -5799,6 +6046,7 @@ fn main() -> eframe::Result<()> {
         let _ = std::fs::write(log_path, format!("{info}\n"));
     }));
 
+    cleanup_old_exe_on_startup();
     if std::env::args().any(|a| a == "--uninstall") {
         run_uninstall_cleanup();
         return Ok(());

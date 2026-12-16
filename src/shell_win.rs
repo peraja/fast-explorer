@@ -1337,7 +1337,7 @@ pub fn enable_win_e_handler() -> Result<(), String> {
     if unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(uninst_key.as_ptr()), &mut uhkey).is_ok() } {
         let _ = reg_set_sz(uhkey, Some("DisplayName"), "Fast Explorer");
         let _ = reg_set_sz(uhkey, Some("Publisher"), "peraja");
-        let _ = reg_set_sz(uhkey, Some("DisplayVersion"), "0.1.1");
+        let _ = reg_set_sz(uhkey, Some("DisplayVersion"), env!("CARGO_PKG_VERSION"));
         let _ = reg_set_sz(uhkey, Some("DisplayIcon"), &exe_str);
         let _ = reg_set_sz(
             uhkey,
@@ -1420,4 +1420,195 @@ pub fn run_uninstall_cleanup() {
             MB_OK | MB_ICONINFORMATION,
         );
     }
+}
+
+#[derive(Clone, Debug)]
+pub struct UpdateInfo {
+    pub version: String,
+    pub download_url: String,
+    pub notes: String,
+}
+
+pub fn cleanup_old_exe_on_startup() {
+    if let Ok(cur_exe) = std::env::current_exe() {
+        let old_exe = cur_exe.with_extension("exe.old");
+        if old_exe.is_file() {
+            let _ = std::fs::remove_file(old_exe);
+        }
+    }
+}
+
+fn parse_semver_tuple(s: &str) -> (u32, u32, u32) {
+    let trimmed = s.trim().trim_start_matches(['v', 'V']);
+    let mut parts = trimmed
+        .split('.')
+        .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+fn extract_json_string(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(pos) = rest.find(&needle) {
+        let after_key = &rest[pos + needle.len()..];
+        let trimmed = after_key.trim_start();
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            let val_start = after_colon.trim_start();
+            if let Some(s) = val_start.strip_prefix('"') {
+                let mut out = String::new();
+                let mut chars = s.chars();
+                while let Some(ch) = chars.next() {
+                    if ch == '\\' {
+                        match chars.next() {
+                            Some('n') => out.push('\n'),
+                            Some('r') => {}
+                            Some('t') => out.push('\t'),
+                            Some('"') => out.push('"'),
+                            Some('\\') => out.push('\\'),
+                            Some('/') => out.push('/'),
+                            Some(other) => out.push(other),
+                            None => break,
+                        }
+                    } else if ch == '"' {
+                        return Some(out);
+                    } else {
+                        out.push(ch);
+                    }
+                }
+            }
+        }
+        rest = &rest[pos + needle.len()..];
+    }
+    None
+}
+
+fn extract_exe_download_url(json: &str) -> Option<String> {
+    let needle = "\"browser_download_url\"";
+    let mut rest = json;
+    while let Some(pos) = rest.find(needle) {
+        if let Some(url) = extract_json_string(&rest[pos..], "browser_download_url") {
+            if url.to_ascii_lowercase().ends_with("fast-explorer.exe") {
+                return Some(url);
+            }
+        }
+        rest = &rest[pos + needle.len()..];
+    }
+    None
+}
+
+pub fn check_for_github_update(current_version: &str) -> Result<Option<UpdateInfo>, String> {
+    use std::os::windows::process::CommandExt;
+    let output = std::process::Command::new("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "10",
+            "-H",
+            "User-Agent: FastExplorer",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "https://api.github.com/repos/peraja/fast-explorer/releases/latest",
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| format!("Tidak dapat menghubungi GitHub: {e}"))?;
+
+    if !output.status.success() {
+        return Err("Gagal mengecek pembaruan dari GitHub.".to_string());
+    }
+    let body = String::from_utf8_lossy(&output.stdout);
+    let tag = extract_json_string(&body, "tag_name")
+        .ok_or_else(|| "Data versi rilis tidak ditemukan.".to_string())?;
+    let latest_ver = parse_semver_tuple(&tag);
+    let cur_ver = parse_semver_tuple(current_version);
+    if latest_ver <= cur_ver {
+        return Ok(None);
+    }
+    let download_url = extract_exe_download_url(&body).unwrap_or_else(|| {
+        "https://github.com/peraja/fast-explorer/releases/latest/download/fast-explorer.exe"
+            .to_string()
+    });
+    let notes = extract_json_string(&body, "body").unwrap_or_default();
+    Ok(Some(UpdateInfo {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        download_url,
+        notes,
+    }))
+}
+
+pub fn download_and_install_update(download_url: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+
+    let cur_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let new_exe = cur_exe.with_extension("exe.new");
+    let old_exe = cur_exe.with_extension("exe.old");
+    let _ = std::fs::remove_file(&new_exe);
+
+    let status = std::process::Command::new("curl.exe")
+        .args([
+            "-fsSL",
+            "--max-time",
+            "120",
+            "-H",
+            "User-Agent: FastExplorer",
+            "-o",
+            &new_exe.display().to_string(),
+            download_url,
+        ])
+        .creation_flags(0x08000000)
+        .status()
+        .map_err(|e| format!("Gagal menjalankan unduhan: {e}"))?;
+
+    if !status.success() {
+        let _ = std::fs::remove_file(&new_exe);
+        return Err("Unduhan update gagal atau terputus.".to_string());
+    }
+
+    // Verify valid Windows PE executable (>= 500 KB and starts with "MZ")
+    let meta = std::fs::metadata(&new_exe).map_err(|e| e.to_string())?;
+    if meta.len() < 500_000 {
+        let _ = std::fs::remove_file(&new_exe);
+        return Err("File update tidak valid (ukuran terlalu kecil).".to_string());
+    }
+    let mut header = [0u8; 2];
+    {
+        let mut f = std::fs::File::open(&new_exe).map_err(|e| e.to_string())?;
+        f.read_exact(&mut header).map_err(|e| e.to_string())?;
+    }
+    if &header != b"MZ" {
+        let _ = std::fs::remove_file(&new_exe);
+        return Err("File update rusak (bukan file .exe yang valid).".to_string());
+    }
+
+    // Windows allows renaming a running executable; swap atomically with rollback on failure
+    let _ = std::fs::remove_file(&old_exe);
+    std::fs::rename(&cur_exe, &old_exe).map_err(|e| {
+        let _ = std::fs::remove_file(&new_exe);
+        format!("Gagal menyiapkan pembaruan (folder mungkin read-only): {e}")
+    })?;
+    if let Err(e) = std::fs::rename(&new_exe, &cur_exe) {
+        let _ = std::fs::rename(&old_exe, &cur_exe);
+        let _ = std::fs::remove_file(&new_exe);
+        return Err(format!("Gagal memasang file baru: {e}"));
+    }
+
+    // Keep managed LocalAppData copy in sync if Win+E handler is enabled
+    if is_win_e_enabled() {
+        if let Some(local_exe) = local_managed_exe_path() {
+            if local_exe != cur_exe {
+                let _ = std::fs::copy(&cur_exe, &local_exe);
+            }
+        }
+    }
+
+    std::process::Command::new(&cur_exe)
+        .spawn()
+        .map_err(|e| format!("Update terpasang, gagal membuka ulang otomatis: {e}"))?;
+    Ok(())
 }
