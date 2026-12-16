@@ -294,6 +294,8 @@ struct FastExplorerApp {
     drop_target_dir: Option<PathBuf>,
     light_mode: bool,
     backdrop_applied: bool,
+    last_maximized: bool,
+    last_win_size: [f32; 2],
 
     // Marquee rubber-band selection state
     marquee_start: Option<egui::Pos2>,
@@ -338,7 +340,12 @@ struct FastExplorerApp {
 }
 
 impl FastExplorerApp {
-    fn new(cc: &eframe::CreationContext<'_>, initial_path: PathBuf, initial_select: Option<PathBuf>) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_path: PathBuf,
+        initial_select: Option<PathBuf>,
+        settings: AppSettings,
+    ) -> Self {
         Self::apply_fluent_dark_theme(&cc.egui_ctx);
 
         let (dir_tx, dir_worker_rx) = unbounded();
@@ -437,8 +444,10 @@ impl FastExplorerApp {
             dragging_paths: Vec::new(),
             pending_os_drag: Vec::new(),
             drop_target_dir: None,
-            light_mode: true,
+            light_mode: settings.light_mode,
             backdrop_applied: false,
+            last_maximized: settings.maximized,
+            last_win_size: [settings.width, settings.height],
 
             marquee_start: None,
             marquee_base: HashSet::new(),
@@ -495,8 +504,18 @@ impl FastExplorerApp {
             app.textures.insert(key.to_string(), tex);
         }
 
+        app.sync_visuals(&cc.egui_ctx);
         app.load_dir(initial_path, false);
         app
+    }
+
+    fn save_current_app_settings(&self) {
+        save_app_settings(&AppSettings {
+            light_mode: self.light_mode,
+            maximized: self.last_maximized,
+            width: self.last_win_size[0],
+            height: self.last_win_size[1],
+        });
     }
 
     fn apply_fluent_dark_theme(ctx: &egui::Context) {
@@ -1842,7 +1861,7 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 625.0).max(100.0);
+                    let avail = (ui.available_width() - 665.0).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -1918,6 +1937,7 @@ impl FastExplorerApp {
                         {
                             self.sync_visuals(ui.ctx());
                             apply_window_backdrop(self.light_mode);
+                            self.save_current_app_settings();
                         }
                     });
                     let group_label = match self.group_by {
@@ -1946,9 +1966,8 @@ impl FastExplorerApp {
                         }
                     });
                     ui.separator();
-                    if ui
-                        .selectable_label(self.split_enabled, "◫ Split")
-                        .on_hover_text("Two folders side by side (Ctrl+\\)")
+                    if split_view_button(ui, self.split_enabled, &th)
+                        .on_hover_text("2 Folder Berdampingan / Split View (Ctrl+\\)")
                         .clicked()
                     {
                         self.toggle_split();
@@ -1971,6 +1990,7 @@ impl FastExplorerApp {
                         self.light_mode = !self.light_mode;
                         self.sync_visuals(ui.ctx());
                         apply_window_backdrop(self.light_mode);
+                        self.save_current_app_settings();
                     }
                 });
             });
@@ -4371,6 +4391,56 @@ fn draw_cell_text(
         .galley(egui::pos2(x, y), galley, color);
 }
 
+fn split_view_button(ui: &mut egui::Ui, active: bool, th: &ThemeColors) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(82.0, 22.0), Sense::click());
+    let fill = if active {
+        Color32::from_rgb(29, 112, 236)
+    } else if resp.hovered() {
+        th.sidebar_hover
+    } else {
+        th.card_fill
+    };
+    let stroke = if active {
+        Stroke::new(1.0_f32, Color32::from_rgb(29, 112, 236))
+    } else {
+        Stroke::new(1.0_f32, th.card_stroke)
+    };
+    ui.painter().rect(rect, Rounding::same(6.0), fill, stroke);
+
+    let fg = if active {
+        Color32::WHITE
+    } else {
+        th.text_primary
+    };
+    // Crisp 2-column split icon on the left
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 7.0, rect.center().y - 5.5),
+        Vec2::new(13.0, 11.0),
+    );
+    let icon_stroke = Stroke::new(1.3_f32, fg);
+    ui.painter()
+        .rect_stroke(icon_rect, Rounding::same(2.0), icon_stroke);
+    ui.painter().line_segment(
+        [
+            egui::pos2(icon_rect.center().x, icon_rect.top() + 1.0),
+            egui::pos2(icon_rect.center().x, icon_rect.bottom() - 1.0),
+        ],
+        icon_stroke,
+    );
+
+    let galley = ui.painter().layout_no_wrap(
+        "Split View".to_string(),
+        egui::FontId::proportional(11.5),
+        fg,
+    );
+    let text_pos = egui::pos2(
+        icon_rect.right() + 5.0,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, fg);
+    resp
+}
+
 fn icon_theme_button(ui: &mut egui::Ui, light_mode: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
     if resp.hovered() {
@@ -4722,6 +4792,35 @@ impl eframe::App for FastExplorerApp {
             self.sync_visuals(ctx);
             apply_window_backdrop(self.light_mode);
             self.backdrop_applied = true;
+        }
+        let (is_max, inner_sz, close_req) = ctx.input(|i| {
+            (
+                i.viewport().maximized.unwrap_or(self.last_maximized),
+                i.viewport().inner_rect.map(|r| [r.width(), r.height()]),
+                i.viewport().close_requested(),
+            )
+        });
+        let mut settings_dirty = false;
+        if is_max != self.last_maximized {
+            self.last_maximized = is_max;
+            settings_dirty = true;
+        }
+        if !is_max {
+            if let Some(sz) = inner_sz {
+                if sz[0] >= 300.0
+                    && sz[1] >= 200.0
+                    && ((sz[0] - self.last_win_size[0]).abs() > 2.0
+                        || (sz[1] - self.last_win_size[1]).abs() > 2.0)
+                {
+                    self.last_win_size = sz;
+                    if close_req {
+                        settings_dirty = true;
+                    }
+                }
+            }
+        }
+        if settings_dirty || close_req {
+            self.save_current_app_settings();
         }
         self.drop_target_dir = None;
         let is_focused = ctx.input(|i| i.focused);
@@ -5104,6 +5203,78 @@ fn save_custom_pins(pins: &[PathBuf]) {
     let _ = std::fs::write(cfg, body);
 }
 
+#[derive(Clone, Copy)]
+struct AppSettings {
+    light_mode: bool,
+    maximized: bool,
+    width: f32,
+    height: f32,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            light_mode: true,
+            maximized: false,
+            width: 1120.0,
+            height: 720.0,
+        }
+    }
+}
+
+fn app_settings_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("FastExplorer").join("app_settings.txt"))
+}
+
+fn load_app_settings() -> AppSettings {
+    let mut cfg = AppSettings::default();
+    let Some(path) = app_settings_path() else {
+        return cfg;
+    };
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return cfg;
+    };
+    for line in content.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            match k.trim() {
+                "light_mode" => cfg.light_mode = v.trim() != "false",
+                "maximized" => cfg.maximized = v.trim() == "true",
+                "width" => {
+                    if let Ok(w) = v.trim().parse::<f32>() {
+                        if w >= 400.0 {
+                            cfg.width = w;
+                        }
+                    }
+                }
+                "height" => {
+                    if let Ok(h) = v.trim().parse::<f32>() {
+                        if h >= 300.0 {
+                            cfg.height = h;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    cfg
+}
+
+fn save_app_settings(cfg: &AppSettings) {
+    let Some(path) = app_settings_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = format!(
+        "light_mode={}\nmaximized={}\nwidth={:.0}\nheight={:.0}\n",
+        cfg.light_mode, cfg.maximized, cfg.width, cfg.height
+    );
+    let _ = std::fs::write(path, body);
+}
+
 fn folder_prefs_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(|d| PathBuf::from(d).join("FastExplorer").join("folder_prefs.txt"))
@@ -5273,6 +5444,7 @@ fn main() -> eframe::Result<()> {
     }));
 
     let (initial_path, initial_select) = parse_startup_target();
+    let settings = load_app_settings();
 
     let icon = egui::IconData {
         rgba: include_bytes!("../assets/app_icon_64.rgba").to_vec(),
@@ -5282,7 +5454,8 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 720.0])
+            .with_inner_size([settings.width, settings.height])
+            .with_maximized(settings.maximized)
             .with_title("Fast Explorer")
             .with_icon(icon),
         ..Default::default()
@@ -5291,7 +5464,14 @@ fn main() -> eframe::Result<()> {
     let res = eframe::run_native(
         "Fast Explorer",
         options,
-        Box::new(move |cc| Ok(Box::new(FastExplorerApp::new(cc, initial_path, initial_select)))),
+        Box::new(move |cc| {
+            Ok(Box::new(FastExplorerApp::new(
+                cc,
+                initial_path,
+                initial_select,
+                settings,
+            )))
+        }),
     );
     if let Err(ref err) = res {
         let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
