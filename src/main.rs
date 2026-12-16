@@ -180,6 +180,8 @@ struct PaneSnapshot {
     collapsed_groups: HashSet<String>,
     display_rows: Vec<DisplayRow>,
     view_mode: ViewMode,
+    zoom_scale: f32,
+    pinch_accum: f32,
     scroll_to_selected: bool,
     last_grid_cols: usize,
     last_scroll_y: f32,
@@ -213,6 +215,8 @@ impl PaneSnapshot {
             collapsed_groups: HashSet::new(),
             display_rows: Vec::new(),
             view_mode: ViewMode::Details,
+            zoom_scale: 1.0,
+            pinch_accum: 1.0,
             scroll_to_selected: false,
             last_grid_cols: 1,
             last_scroll_y: 0.0,
@@ -665,6 +669,8 @@ impl FastExplorerApp {
         std::mem::swap(&mut self.collapsed_groups, &mut pane.collapsed_groups);
         std::mem::swap(&mut self.display_rows, &mut pane.display_rows);
         std::mem::swap(&mut self.view_mode, &mut pane.view_mode);
+        std::mem::swap(&mut self.zoom_scale, &mut pane.zoom_scale);
+        std::mem::swap(&mut self.pinch_accum, &mut pane.pinch_accum);
         std::mem::swap(&mut self.scroll_to_selected, &mut pane.scroll_to_selected);
         std::mem::swap(&mut self.last_grid_cols, &mut pane.last_grid_cols);
         std::mem::swap(&mut self.last_scroll_y, &mut pane.last_scroll_y);
@@ -699,6 +705,8 @@ impl FastExplorerApp {
         std::mem::swap(&mut self.collapsed_groups, &mut pane.collapsed_groups);
         std::mem::swap(&mut self.display_rows, &mut pane.display_rows);
         std::mem::swap(&mut self.view_mode, &mut pane.view_mode);
+        std::mem::swap(&mut self.zoom_scale, &mut pane.zoom_scale);
+        std::mem::swap(&mut self.pinch_accum, &mut pane.pinch_accum);
         std::mem::swap(&mut self.scroll_to_selected, &mut pane.scroll_to_selected);
         std::mem::swap(&mut self.last_grid_cols, &mut pane.last_grid_cols);
         std::mem::swap(&mut self.last_scroll_y, &mut pane.last_scroll_y);
@@ -708,6 +716,10 @@ impl FastExplorerApp {
     fn switch_to_tab(&mut self, idx: usize) {
         if idx >= self.tabs.len() || idx == self.active_tab {
             return;
+        }
+        if self.split_enabled && self.active_pane == 1 {
+            self.swap_split_pane();
+            self.active_pane = 0;
         }
         self.swap_tab_pane(self.active_tab);
         self.active_tab = idx;
@@ -738,6 +750,9 @@ impl FastExplorerApp {
 
     fn toggle_split(&mut self) {
         if self.split_enabled {
+            if self.active_pane == 1 {
+                self.swap_split_pane();
+            }
             self.split_enabled = false;
             self.active_pane = 0;
         } else {
@@ -2258,6 +2273,49 @@ impl FastExplorerApp {
                 .show(ui, |ui| {
                     if ui.available_width() < 10.0 || ui.available_height() < 10.0 {
                         return;
+                    }
+                    if show_split_border {
+                        let pane_title = self
+                            .current_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| self.current_path.display().to_string());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("📁 {pane_title}"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(if is_active {
+                                        th.text_primary
+                                    } else {
+                                        th.text_secondary
+                                    }),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let vlabel = match self.view_mode {
+                                    ViewMode::Details => "Details",
+                                    ViewMode::Icons => "Icons",
+                                    ViewMode::Thumbnails => "Thumbnails",
+                                    ViewMode::Tiles => "Tiles",
+                                };
+                                ui.menu_button(RichText::new(vlabel).size(11.0), |ui| {
+                                    for (m, lbl) in [
+                                        (ViewMode::Details, "Details"),
+                                        (ViewMode::Icons, "Icons"),
+                                        (ViewMode::Thumbnails, "Thumbnails"),
+                                        (ViewMode::Tiles, "Tiles"),
+                                    ] {
+                                        if ui.selectable_label(self.view_mode == m, lbl).clicked() {
+                                            self.view_mode = m;
+                                            self.save_current_folder_pref();
+                                            ui.close_menu();
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        ui.separator();
                     }
                     if let Some(err) = &self.error_msg {
                         ui.colored_label(Color32::RED, format!("Error: {err}"));
