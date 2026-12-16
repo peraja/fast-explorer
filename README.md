@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/peraja/fast-explorer/releases/latest/download/fast-explorer.exe">
-      <img src="https://img.shields.io/badge/Download_Portable_(.exe)-v0.1.1_%E2%80%A2_~6_MB-007AFF?style=for-the-badge&logo=windows&logoColor=white" alt="Download fast-explorer.exe" />
+      <img src="https://img.shields.io/badge/Download_Portable_(.exe)-v0.1.3_%E2%80%A2_~6_MB-007AFF?style=for-the-badge&logo=windows&logoColor=white" alt="Download fast-explorer.exe" />
     </a>
     &nbsp;
     <a href="https://github.com/peraja/fast-explorer/releases/latest">
