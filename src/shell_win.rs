@@ -39,8 +39,8 @@ use windows::Win32::UI::Shell::{
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
 };
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+    RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetForegroundWindow, GetIconInfo, GetSystemMetrics, IsZoomed, MessageBoxW,
@@ -1251,8 +1251,72 @@ const WIN_E_CLSID_SUBKEY: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 const WIN_E_CMD_SUBKEY: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
+const LEGACY_FOLDER_CMD_SUBKEY: &str = r"Software\Classes\Folder\shell\open\command";
+const LEGACY_FOLDER_SUBKEY: &str = r"Software\Classes\Folder";
 const UNINSTALL_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\FastExplorer";
+
+fn reg_read_default_sz(subkey_str: &str) -> Option<String> {
+    let subkey = to_wide_str(subkey_str);
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+    } {
+        return None;
+    }
+    let mut ty = REG_VALUE_TYPE(0);
+    let mut byte_len: u32 = 0;
+    let ok = unsafe {
+        RegQueryValueExW(hkey, PCWSTR::null(), None, Some(&mut ty), None, Some(&mut byte_len))
+            .is_ok()
+    };
+    let mut result = None;
+    if ok && byte_len >= 2 && byte_len <= 4096 {
+        let mut buf = vec![0u8; byte_len as usize];
+        if unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR::null(),
+                None,
+                Some(&mut ty),
+                Some(buf.as_mut_ptr()),
+                Some(&mut byte_len),
+            )
+            .is_ok()
+        } {
+            let u16s: Vec<u16> = buf
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .take_while(|&w| w != 0)
+                .collect();
+            result = Some(String::from_utf16_lossy(&u16s));
+        }
+    }
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    result
+}
+
+/// Remove legacy HKCU\Software\Classes\Folder override ONLY if it points to fast-explorer.exe,
+/// preventing conflicts with Windows Shell / Windhawk / Lively Wallpaper.
+pub fn cleanup_legacy_folder_override() {
+    if let Some(cmd) = reg_read_default_sz(LEGACY_FOLDER_CMD_SUBKEY) {
+        if cmd.to_ascii_lowercase().contains("fast-explorer.exe") {
+            let key = to_wide_str(LEGACY_FOLDER_SUBKEY);
+            unsafe {
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
+            }
+        }
+    }
+}
 
 fn local_managed_exe_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
@@ -1299,6 +1363,7 @@ pub fn is_win_e_enabled() -> bool {
 }
 
 pub fn enable_win_e_handler() -> Result<(), String> {
+    cleanup_legacy_folder_override();
     let cur_exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let target_exe = local_managed_exe_path().unwrap_or_else(|| cur_exe.clone());
     if cur_exe != target_exe {
@@ -1352,6 +1417,7 @@ pub fn enable_win_e_handler() -> Result<(), String> {
 }
 
 pub fn sync_win_e_copy_if_enabled() {
+    cleanup_legacy_folder_override();
     if !is_win_e_enabled() {
         return;
     }
@@ -1361,6 +1427,12 @@ pub fn sync_win_e_copy_if_enabled() {
     let Some(target_exe) = local_managed_exe_path() else {
         return;
     };
+    // Self-heal registry if it still points to a non-managed path (e.g. Downloads or target\release)
+    let expected_cmd = format!("\"{}\"", target_exe.display());
+    if reg_read_default_sz(WIN_E_CMD_SUBKEY).as_deref() != Some(expected_cmd.as_str()) {
+        let _ = enable_win_e_handler();
+        return;
+    }
     if cur_exe == target_exe {
         return;
     }
@@ -1381,6 +1453,7 @@ pub fn sync_win_e_copy_if_enabled() {
 }
 
 pub fn disable_win_e_handler() {
+    cleanup_legacy_folder_override();
     let clsid_key = to_wide_str(WIN_E_CLSID_SUBKEY);
     let uninst_key = to_wide_str(UNINSTALL_SUBKEY);
     unsafe {

@@ -24,9 +24,10 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    apply_window_backdrop, check_for_github_update, cleanup_old_exe_on_startup, compress_to_zip,
-    disable_win_e_handler, download_and_install_update, enable_win_e_handler, extract_archive,
-    find_notepad_pp, get_clipboard_files, get_drives, get_known_folders, get_primary_screen_size,
+    apply_window_backdrop, check_for_github_update, cleanup_legacy_folder_override,
+    cleanup_old_exe_on_startup, compress_to_zip, disable_win_e_handler,
+    download_and_install_update, enable_win_e_handler, extract_archive, find_notepad_pp,
+    get_clipboard_files, get_drives, get_known_folders, get_primary_screen_size,
     is_active_window_maximized, is_archive_path, is_image_path, is_vk_down, is_win_e_enabled,
     load_blurred_wallpaper, maximize_active_window, minimize_active_window,
     move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal, open_in_windows_explorer,
@@ -6190,6 +6191,7 @@ fn main() -> eframe::Result<()> {
     }));
 
     cleanup_old_exe_on_startup();
+    cleanup_legacy_folder_override();
     if std::env::args().any(|a| a == "--uninstall") {
         run_uninstall_cleanup();
         return Ok(());
