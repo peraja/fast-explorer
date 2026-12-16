@@ -5228,11 +5228,16 @@ impl FastExplorerApp {
             self.show_update_modal = false;
             return;
         };
+        if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.update_busy {
+            self.show_update_modal = false;
+            self.update_err = None;
+            return;
+        }
         let th = self.theme();
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("update_modal_backdrop"))
             .fixed_pos(screen.min)
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter().rect_filled(
@@ -5247,8 +5252,9 @@ impl FastExplorerApp {
             .resizable(false)
             .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(430.0, 290.0))
-            .order(egui::Order::Tooltip)
+            .default_width(430.0)
+            .max_width(430.0)
+            .order(egui::Order::Foreground)
             .frame(
                 egui::Frame::none()
                     .fill(th.modal_fill)
@@ -5346,11 +5352,17 @@ impl FastExplorerApp {
         if self.setup_done || self.win_e_enabled {
             return;
         }
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.setup_done = true;
+            self.setup_status_err = None;
+            self.save_current_app_settings();
+            return;
+        }
         let th = self.theme();
         let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("welcome_setup_backdrop"))
             .fixed_pos(screen.min)
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Middle)
             .show(ctx, |ui| {
                 let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter().rect_filled(
@@ -5365,8 +5377,9 @@ impl FastExplorerApp {
             .resizable(false)
             .title_bar(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(410.0, 230.0))
-            .order(egui::Order::Tooltip)
+            .default_width(420.0)
+            .max_width(420.0)
+            .order(egui::Order::Foreground)
             .frame(
                 egui::Frame::none()
                     .fill(th.modal_fill)
