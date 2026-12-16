@@ -39,8 +39,9 @@ use windows::Win32::UI::Shell::{
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetForegroundWindow, GetIconInfo, SystemParametersInfoW, HICON, ICONINFO,
-    SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_SHOWNORMAL,
+    DestroyIcon, GetForegroundWindow, GetIconInfo, IsZoomed, ShowWindow, SystemParametersInfoW,
+    HICON, ICONINFO, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_MAXIMIZE,
+    SW_SHOWNORMAL,
 };
 
 #[derive(Clone, Debug)]
@@ -958,6 +959,34 @@ pub fn apply_window_backdrop(light_mode: bool) {
         let _ = DwmSetWindowAttribute(hwnd, 20, &dark, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
         let backdrop: u32 = 0; // Solid opaque window (no external desktop/window bleed-through)
         let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop, 4);
+    }
+}
+
+pub fn maximize_active_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetActiveWindow() -> isize;
+    }
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd != 0 {
+            let _ = ShowWindow(HWND(hwnd as *mut _), SW_MAXIMIZE);
+        }
+    }
+}
+
+pub fn is_active_window_maximized() -> Option<bool> {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetActiveWindow() -> isize;
+    }
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd != 0 {
+            Some(IsZoomed(HWND(hwnd as *mut _)).as_bool())
+        } else {
+            None
+        }
     }
 }
 

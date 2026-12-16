@@ -24,11 +24,12 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     apply_window_backdrop, compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files,
-    get_drives, get_known_folders, is_archive_path, is_image_path, is_vk_down,
-    move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal, open_in_windows_explorer,
-    open_with_dialog, open_with_shell, permanently_delete_many, preview_with_peek,
-    set_clipboard_files, set_desktop_background, show_properties_dialog, spawn_dir_watcher,
-    start_os_files_drag, transfer_items_with_shell, SidebarPlace,
+    get_drives, get_known_folders, is_active_window_maximized, is_archive_path, is_image_path,
+    is_vk_down, maximize_active_window, move_many_to_recycle_bin, open_in_notepad_pp,
+    open_in_terminal, open_in_windows_explorer, open_with_dialog, open_with_shell,
+    permanently_delete_many, preview_with_peek, set_clipboard_files, set_desktop_background,
+    show_properties_dialog, spawn_dir_watcher, start_os_files_drag, transfer_items_with_shell,
+    SidebarPlace,
 };
 
 #[derive(Clone, Copy)]
@@ -4791,15 +4792,22 @@ impl eframe::App for FastExplorerApp {
         if !self.backdrop_applied {
             self.sync_visuals(ctx);
             apply_window_backdrop(self.light_mode);
+            if self.last_maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                maximize_active_window();
+            }
             self.backdrop_applied = true;
         }
-        let (is_max, inner_sz, close_req) = ctx.input(|i| {
+        let (vp_max, inner_sz, close_req) = ctx.input(|i| {
             (
-                i.viewport().maximized.unwrap_or(self.last_maximized),
+                i.viewport().maximized,
                 i.viewport().inner_rect.map(|r| [r.width(), r.height()]),
                 i.viewport().close_requested(),
             )
         });
+        let is_max = is_active_window_maximized()
+            .or(vp_max)
+            .unwrap_or(self.last_maximized);
         let mut settings_dirty = false;
         if is_max != self.last_maximized {
             self.last_maximized = is_max;
@@ -5452,12 +5460,17 @@ fn main() -> eframe::Result<()> {
         height: 64,
     };
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Fast Explorer")
+        .with_icon(icon);
+    if settings.maximized {
+        viewport = viewport.with_maximized(true);
+    } else {
+        viewport = viewport.with_inner_size([settings.width, settings.height]);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([settings.width, settings.height])
-            .with_maximized(settings.maximized)
-            .with_title("Fast Explorer")
-            .with_icon(icon),
+        viewport,
         ..Default::default()
     };
 
