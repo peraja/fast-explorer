@@ -155,6 +155,71 @@ enum IconKind {
     Preview,
 }
 
+struct PaneSnapshot {
+    current_path: PathBuf,
+    address_input: String,
+    search_query: String,
+    history: Vec<PathBuf>,
+    history_idx: usize,
+    all_entries: Vec<FileEntry>,
+    filtered_indices: Vec<usize>,
+    search_results: Vec<FileEntry>,
+    search_total_matches: usize,
+    search_seq: u64,
+    last_indexed_count_for_search: usize,
+    selected_path: Option<PathBuf>,
+    selected_paths: HashSet<PathBuf>,
+    selection_anchor: Option<PathBuf>,
+    loading: bool,
+    error_msg: Option<String>,
+    dir_seq: u64,
+    sort_col: SortCol,
+    sort_dir: SortDir,
+    group_by: GroupBy,
+    collapsed_groups: HashSet<String>,
+    display_rows: Vec<DisplayRow>,
+    view_mode: ViewMode,
+    scroll_to_selected: bool,
+    last_grid_cols: usize,
+    last_scroll_y: f32,
+    last_scroll_view_h: f32,
+}
+
+impl PaneSnapshot {
+    fn empty(path: PathBuf) -> Self {
+        let addr = path.display().to_string();
+        Self {
+            current_path: path.clone(),
+            address_input: addr,
+            search_query: String::new(),
+            history: vec![path],
+            history_idx: 0,
+            all_entries: Vec::new(),
+            filtered_indices: Vec::new(),
+            search_results: Vec::new(),
+            search_total_matches: 0,
+            search_seq: 0,
+            last_indexed_count_for_search: 0,
+            selected_path: None,
+            selected_paths: HashSet::new(),
+            selection_anchor: None,
+            loading: false,
+            error_msg: None,
+            dir_seq: 0,
+            sort_col: SortCol::Name,
+            sort_dir: SortDir::Asc,
+            group_by: GroupBy::None,
+            collapsed_groups: HashSet::new(),
+            display_rows: Vec::new(),
+            view_mode: ViewMode::Details,
+            scroll_to_selected: false,
+            last_grid_cols: 1,
+            last_scroll_y: 0.0,
+            last_scroll_view_h: 0.0,
+        }
+    }
+}
+
 struct FastExplorerApp {
     current_path: PathBuf,
     address_input: String,
@@ -182,6 +247,13 @@ struct FastExplorerApp {
     loading: bool,
     error_msg: Option<String>,
     dir_seq: u64,
+    next_dir_seq: u64,
+    next_search_seq: u64,
+    tabs: Vec<PaneSnapshot>,
+    active_tab: usize,
+    split_enabled: bool,
+    active_pane: usize,
+    split_pane: PaneSnapshot,
 
     sort_col: SortCol,
     sort_dir: SortDir,
@@ -324,6 +396,13 @@ impl FastExplorerApp {
             loading: false,
             error_msg: None,
             dir_seq: 0,
+            next_dir_seq: 0,
+            next_search_seq: 0,
+            tabs: vec![PaneSnapshot::empty(initial_path.clone())],
+            active_tab: 0,
+            split_enabled: false,
+            active_pane: 0,
+            split_pane: PaneSnapshot::empty(initial_path.clone()),
 
             sort_col: SortCol::Name,
             sort_dir: SortDir::Asc,
@@ -487,7 +566,8 @@ impl FastExplorerApp {
         self.renaming_path = None;
         self.error_msg = None;
         self.loading = true;
-        self.dir_seq += 1;
+        self.next_dir_seq += 1;
+        self.dir_seq = self.next_dir_seq;
 
         if self.textures.len() > 400 {
             self.textures.retain(|k, _| {
@@ -529,11 +609,126 @@ impl FastExplorerApp {
         {
             return;
         }
-        self.dir_seq += 1;
+        self.next_dir_seq += 1;
+        self.dir_seq = self.next_dir_seq;
         let _ = self.dir_tx.send(LoadDirReq {
             seq: self.dir_seq,
             path: self.current_path.clone(),
         });
+    }
+
+    fn swap_tab_pane(&mut self, idx: usize) {
+        let pane = &mut self.tabs[idx];
+        std::mem::swap(&mut self.current_path, &mut pane.current_path);
+        std::mem::swap(&mut self.address_input, &mut pane.address_input);
+        std::mem::swap(&mut self.search_query, &mut pane.search_query);
+        std::mem::swap(&mut self.history, &mut pane.history);
+        std::mem::swap(&mut self.history_idx, &mut pane.history_idx);
+        std::mem::swap(&mut self.all_entries, &mut pane.all_entries);
+        std::mem::swap(&mut self.filtered_indices, &mut pane.filtered_indices);
+        std::mem::swap(&mut self.search_results, &mut pane.search_results);
+        std::mem::swap(&mut self.search_total_matches, &mut pane.search_total_matches);
+        std::mem::swap(&mut self.search_seq, &mut pane.search_seq);
+        std::mem::swap(
+            &mut self.last_indexed_count_for_search,
+            &mut pane.last_indexed_count_for_search,
+        );
+        std::mem::swap(&mut self.selected_path, &mut pane.selected_path);
+        std::mem::swap(&mut self.selected_paths, &mut pane.selected_paths);
+        std::mem::swap(&mut self.selection_anchor, &mut pane.selection_anchor);
+        std::mem::swap(&mut self.loading, &mut pane.loading);
+        std::mem::swap(&mut self.error_msg, &mut pane.error_msg);
+        std::mem::swap(&mut self.dir_seq, &mut pane.dir_seq);
+        std::mem::swap(&mut self.sort_col, &mut pane.sort_col);
+        std::mem::swap(&mut self.sort_dir, &mut pane.sort_dir);
+        std::mem::swap(&mut self.group_by, &mut pane.group_by);
+        std::mem::swap(&mut self.collapsed_groups, &mut pane.collapsed_groups);
+        std::mem::swap(&mut self.display_rows, &mut pane.display_rows);
+        std::mem::swap(&mut self.view_mode, &mut pane.view_mode);
+        std::mem::swap(&mut self.scroll_to_selected, &mut pane.scroll_to_selected);
+        std::mem::swap(&mut self.last_grid_cols, &mut pane.last_grid_cols);
+        std::mem::swap(&mut self.last_scroll_y, &mut pane.last_scroll_y);
+        std::mem::swap(&mut self.last_scroll_view_h, &mut pane.last_scroll_view_h);
+    }
+
+    fn swap_split_pane(&mut self) {
+        let pane = &mut self.split_pane;
+        std::mem::swap(&mut self.current_path, &mut pane.current_path);
+        std::mem::swap(&mut self.address_input, &mut pane.address_input);
+        std::mem::swap(&mut self.search_query, &mut pane.search_query);
+        std::mem::swap(&mut self.history, &mut pane.history);
+        std::mem::swap(&mut self.history_idx, &mut pane.history_idx);
+        std::mem::swap(&mut self.all_entries, &mut pane.all_entries);
+        std::mem::swap(&mut self.filtered_indices, &mut pane.filtered_indices);
+        std::mem::swap(&mut self.search_results, &mut pane.search_results);
+        std::mem::swap(&mut self.search_total_matches, &mut pane.search_total_matches);
+        std::mem::swap(&mut self.search_seq, &mut pane.search_seq);
+        std::mem::swap(
+            &mut self.last_indexed_count_for_search,
+            &mut pane.last_indexed_count_for_search,
+        );
+        std::mem::swap(&mut self.selected_path, &mut pane.selected_path);
+        std::mem::swap(&mut self.selected_paths, &mut pane.selected_paths);
+        std::mem::swap(&mut self.selection_anchor, &mut pane.selection_anchor);
+        std::mem::swap(&mut self.loading, &mut pane.loading);
+        std::mem::swap(&mut self.error_msg, &mut pane.error_msg);
+        std::mem::swap(&mut self.dir_seq, &mut pane.dir_seq);
+        std::mem::swap(&mut self.sort_col, &mut pane.sort_col);
+        std::mem::swap(&mut self.sort_dir, &mut pane.sort_dir);
+        std::mem::swap(&mut self.group_by, &mut pane.group_by);
+        std::mem::swap(&mut self.collapsed_groups, &mut pane.collapsed_groups);
+        std::mem::swap(&mut self.display_rows, &mut pane.display_rows);
+        std::mem::swap(&mut self.view_mode, &mut pane.view_mode);
+        std::mem::swap(&mut self.scroll_to_selected, &mut pane.scroll_to_selected);
+        std::mem::swap(&mut self.last_grid_cols, &mut pane.last_grid_cols);
+        std::mem::swap(&mut self.last_scroll_y, &mut pane.last_scroll_y);
+        std::mem::swap(&mut self.last_scroll_view_h, &mut pane.last_scroll_view_h);
+    }
+
+    fn switch_to_tab(&mut self, idx: usize) {
+        if idx >= self.tabs.len() || idx == self.active_tab {
+            return;
+        }
+        self.swap_tab_pane(self.active_tab);
+        self.active_tab = idx;
+        self.swap_tab_pane(self.active_tab);
+        let _ = self.watch_tx.send(self.current_path.clone());
+    }
+
+    fn open_new_tab(&mut self, path: PathBuf) {
+        self.tabs.push(PaneSnapshot::empty(path.clone()));
+        let new_idx = self.tabs.len() - 1;
+        self.switch_to_tab(new_idx);
+        self.load_dir(path, false);
+    }
+
+    fn close_tab(&mut self, idx: usize) {
+        if self.tabs.len() <= 1 || idx >= self.tabs.len() {
+            return;
+        }
+        if idx == self.active_tab {
+            let next_idx = if idx > 0 { idx - 1 } else { 1 };
+            self.switch_to_tab(next_idx);
+        }
+        self.tabs.remove(idx);
+        if idx < self.active_tab {
+            self.active_tab -= 1;
+        }
+    }
+
+    fn toggle_split(&mut self) {
+        if self.split_enabled {
+            self.split_enabled = false;
+            self.active_pane = 0;
+        } else {
+            let path = self.current_path.clone();
+            self.split_pane = PaneSnapshot::empty(path.clone());
+            self.split_enabled = true;
+            self.active_pane = 0;
+            self.swap_split_pane();
+            self.load_dir(path, false);
+            self.swap_split_pane();
+        }
     }
 
     fn save_current_folder_pref(&mut self) {
@@ -611,7 +806,8 @@ impl FastExplorerApp {
         } else {
             self.filtered_indices = (0..self.search_results.len()).collect();
             self.rebuild_display_rows();
-            self.search_seq += 1;
+            self.next_search_seq += 1;
+            self.search_seq = self.next_search_seq;
             let _ = self.search_tx.send(SearchReq {
                 seq: self.search_seq,
                 query: q,
@@ -711,6 +907,17 @@ impl FastExplorerApp {
                     self.select_single(target_file);
                     self.scroll_to_selected = true;
                 }
+            } else if self.split_enabled && resp.seq == self.split_pane.dir_seq {
+                self.swap_split_pane();
+                self.loading = false;
+                self.error_msg = resp.error;
+                self.all_entries = resp.entries;
+                sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
+                if !self.is_searching() {
+                    self.rebuild_filtered_indices();
+                    self.rebuild_display_rows();
+                }
+                self.swap_split_pane();
             }
         }
 
@@ -720,6 +927,15 @@ impl FastExplorerApp {
                 self.search_total_matches = resp.total_matches;
                 self.rebuild_filtered_indices();
                 self.rebuild_display_rows();
+            } else if self.split_enabled && resp.seq == self.split_pane.search_seq {
+                self.swap_split_pane();
+                if self.is_searching() {
+                    self.search_results = resp.entries;
+                    self.search_total_matches = resp.total_matches;
+                    self.rebuild_filtered_indices();
+                    self.rebuild_display_rows();
+                }
+                self.swap_split_pane();
             }
         }
 
@@ -729,6 +945,11 @@ impl FastExplorerApp {
         }
         if need_refresh {
             self.silent_refresh();
+            if self.split_enabled {
+                self.swap_split_pane();
+                self.silent_refresh();
+                self.swap_split_pane();
+            }
         }
 
         // If user is searching while background indexing is still running, refresh results as index grows
@@ -1336,6 +1557,15 @@ impl FastExplorerApp {
         if input.modifiers.ctrl && input.key_pressed(Key::F) {
             self.focus_search = true;
         }
+        if input.modifiers.ctrl && input.key_pressed(Key::T) && !ctx.wants_keyboard_input() {
+            self.open_new_tab(self.current_path.clone());
+        }
+        if input.modifiers.ctrl && input.key_pressed(Key::W) && !ctx.wants_keyboard_input() {
+            self.close_tab(self.active_tab);
+        }
+        if input.modifiers.ctrl && input.key_pressed(Key::Backslash) && !ctx.wants_keyboard_input() {
+            self.toggle_split();
+        }
         if input.modifiers == (Modifiers::CTRL | Modifiers::SHIFT) && input.key_pressed(Key::N) {
             self.create_new_folder();
         }
@@ -1494,10 +1724,105 @@ impl FastExplorerApp {
             .frame(
                 egui::Frame::none()
                     .fill(th.top_bar_fill)
-                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                     .stroke(Stroke::new(1.0_f32, th.top_bar_stroke)),
             )
             .show(ctx, |ui| {
+                // Tab strip (Studio x | Documents x | +)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let tab_count = self.tabs.len();
+                    let mut switch_idx: Option<usize> = None;
+                    let mut close_idx: Option<usize> = None;
+                    let mut add_tab = false;
+                    for i in 0..tab_count {
+                        let is_cur = i == self.active_tab;
+                        let tab_path = if is_cur {
+                            &self.current_path
+                        } else {
+                            &self.tabs[i].current_path
+                        };
+                        let title = tab_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| tab_path.display().to_string());
+                        let fill = if is_cur {
+                            th.card_fill
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let stroke = if is_cur {
+                            Stroke::new(1.0_f32, th.card_stroke)
+                        } else {
+                            Stroke::NONE
+                        };
+                        let frame_resp = egui::Frame::none()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let lbl = ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!("📁 {title}"))
+                                                .size(12.0)
+                                                .color(if is_cur {
+                                                    th.text_primary
+                                                } else {
+                                                    th.text_secondary
+                                                }),
+                                        )
+                                        .sense(Sense::click()),
+                                    );
+                                    if lbl.clicked() {
+                                        switch_idx = Some(i);
+                                    }
+                                    if lbl.middle_clicked() && tab_count > 1 {
+                                        close_idx = Some(i);
+                                    }
+                                    if tab_count > 1 {
+                                        let close_btn = ui.add(
+                                            egui::Label::new(
+                                                RichText::new("×")
+                                                    .size(12.5)
+                                                    .color(th.text_muted),
+                                            )
+                                            .sense(Sense::click()),
+                                        );
+                                        if close_btn.clicked() {
+                                            close_idx = Some(i);
+                                        }
+                                    }
+                                });
+                            });
+                        if frame_resp.response.middle_clicked() && tab_count > 1 {
+                            close_idx = Some(i);
+                        }
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("+").size(13.0))
+                                .frame(false),
+                        )
+                        .on_hover_text("New Tab (Ctrl+T)")
+                        .clicked()
+                    {
+                        add_tab = true;
+                    }
+                    if let Some(i) = switch_idx {
+                        self.switch_to_tab(i);
+                    }
+                    if let Some(i) = close_idx {
+                        self.close_tab(i);
+                    }
+                    if add_tab {
+                        self.open_new_tab(self.current_path.clone());
+                    }
+                });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let can_back = self.history_idx > 0;
                     let can_fwd = self.history_idx + 1 < self.history.len();
@@ -1517,7 +1842,7 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 560.0).max(100.0);
+                    let avail = (ui.available_width() - 625.0).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -1621,6 +1946,13 @@ impl FastExplorerApp {
                         }
                     });
                     ui.separator();
+                    if ui
+                        .selectable_label(self.split_enabled, "◫ Split")
+                        .on_hover_text("Two folders side by side (Ctrl+\\)")
+                        .clicked()
+                    {
+                        self.toggle_split();
+                    }
                     if ui
                         .selectable_label(self.show_preview_pane, "👁 Preview")
                         .on_hover_text("Toggle Preview Pane (Space for Quick Look)")
@@ -1883,32 +2215,104 @@ impl FastExplorerApp {
         }
     }
 
+    fn render_pane_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        pane_id: usize,
+        is_active: bool,
+        show_split_border: bool,
+    ) {
+        let th = self.theme();
+        let border_stroke = if show_split_border && is_active {
+            Stroke::new(1.5_f32, Color32::from_rgb(29, 112, 236))
+        } else {
+            Stroke::new(1.0_f32, th.card_stroke)
+        };
+        ui.push_id(pane_id, |ui| {
+            egui::Frame::none()
+                .fill(th.card_fill)
+                .rounding(Rounding::same(12.0))
+                .stroke(border_stroke)
+                .inner_margin(6.0)
+                .show(ui, |ui| {
+                    if ui.available_width() < 10.0 || ui.available_height() < 10.0 {
+                        return;
+                    }
+                    if let Some(err) = &self.error_msg {
+                        ui.colored_label(Color32::RED, format!("Error: {err}"));
+                        return;
+                    }
+                    match self.view_mode {
+                        ViewMode::Details => self.render_details_view(ui),
+                        ViewMode::Icons => self.render_grid_view(ui, false),
+                        ViewMode::Thumbnails => self.render_grid_view(ui, true),
+                        ViewMode::Tiles => self.render_tiles_view(ui),
+                    }
+                });
+        });
+    }
+
     fn render_central_panel(&mut self, ctx: &egui::Context) {
         let th = self.theme();
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(th.outer_fill).inner_margin(8.0))
             .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(th.card_fill)
-                    .rounding(Rounding::same(12.0))
-                    .stroke(Stroke::new(1.0_f32, th.card_stroke))
-                    .inner_margin(6.0)
-                    .show(ui, |ui| {
-                        if ui.available_width() < 10.0 || ui.available_height() < 10.0 {
-                            return;
-                        }
-                        if let Some(err) = &self.error_msg {
-                            ui.colored_label(Color32::RED, format!("Error: {err}"));
-                            return;
-                        }
+                if !self.split_enabled {
+                    self.render_pane_card(ui, 0, true, false);
+                    return;
+                }
 
-                        match self.view_mode {
-                            ViewMode::Details => self.render_details_view(ui),
-                            ViewMode::Icons => self.render_grid_view(ui, false),
-                            ViewMode::Thumbnails => self.render_grid_view(ui, true),
-                            ViewMode::Tiles => self.render_tiles_view(ui),
+                let full_rect = ui.available_rect_before_wrap();
+                let gap = 8.0;
+                let half_w = ((full_rect.width() - gap) * 0.5).max(80.0);
+                let left_rect = egui::Rect::from_min_size(
+                    full_rect.min,
+                    Vec2::new(half_w, full_rect.height()),
+                );
+                let right_rect = egui::Rect::from_min_size(
+                    egui::pos2(left_rect.right() + gap, full_rect.top()),
+                    Vec2::new((full_rect.width() - half_w - gap).max(80.0), full_rect.height()),
+                );
+
+                let pointer_pos = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+                let any_pressed = ctx.input(|i| i.pointer.any_pressed());
+                let any_drag_active = !self.dragging_paths.is_empty()
+                    || ctx.input(|i| !i.raw.hovered_files.is_empty());
+                let mut activate_pane: Option<usize> = None;
+
+                for (pane_idx, rect) in [(0usize, left_rect), (1usize, right_rect)] {
+                    let is_active = self.active_pane == pane_idx;
+                    if !is_active {
+                        self.swap_split_pane();
+                    }
+                    let mut child_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    self.render_pane_card(&mut child_ui, pane_idx, is_active, true);
+
+                    if let Some(pos) = pointer_pos {
+                        if rect.contains(pos) {
+                            if any_pressed && !is_active {
+                                activate_pane = Some(pane_idx);
+                            }
+                            if any_drag_active && self.drop_target_dir.is_none() {
+                                self.drop_target_dir = Some(self.current_path.clone());
+                            }
                         }
-                    });
+                    }
+
+                    if !is_active {
+                        self.swap_split_pane();
+                    }
+                }
+
+                if let Some(new_active) = activate_pane {
+                    self.swap_split_pane();
+                    self.active_pane = new_active;
+                    let _ = self.watch_tx.send(self.current_path.clone());
+                }
             });
     }
 
@@ -4323,6 +4727,11 @@ impl eframe::App for FastExplorerApp {
         let is_focused = ctx.input(|i| i.focused);
         if is_focused && !self.was_focused {
             self.silent_refresh();
+            if self.split_enabled {
+                self.swap_split_pane();
+                self.silent_refresh();
+                self.swap_split_pane();
+            }
         }
         self.was_focused = is_focused;
         self.poll_workers(ctx);
