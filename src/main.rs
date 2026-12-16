@@ -3783,13 +3783,22 @@ impl FastExplorerApp {
                     ui.separator();
                     ui.add_space(6.0);
 
-                    if !entry.is_dir {
-                        ui.label(
-                            RichText::new(format!("Size: {}", format_size(entry.size)))
-                                .size(12.0)
-                                .color(th.text_secondary),
-                        );
-                    }
+                    let size_line = if !entry.is_dir {
+                        format!("Size: {}", format_size(entry.size))
+                    } else if let Some(&(bytes, done)) = self.folder_size_cache.get(&entry.path) {
+                        if done {
+                            format!("Size: {}", format_size(bytes))
+                        } else {
+                            format!("Size: {}...", format_size(bytes))
+                        }
+                    } else {
+                        "Size: Calculating...".to_string()
+                    };
+                    ui.label(
+                        RichText::new(size_line)
+                            .size(12.0)
+                            .color(th.text_secondary),
+                    );
                     ui.label(
                         RichText::new(format!("Modified: {}", format_timestamp(entry.modified_secs)))
                             .size(12.0)
