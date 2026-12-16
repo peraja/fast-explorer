@@ -66,51 +66,51 @@ impl ThemeColors {
                 top_bar_fill: Color32::from_rgb(245, 246, 250),
                 top_bar_stroke: Color32::from_rgb(228, 231, 238),
                 sidebar_fill: Color32::from_rgb(241, 243, 248),
-                sidebar_stroke: Color32::from_rgb(226, 229, 236),
+                sidebar_stroke: Color32::from_rgb(224, 228, 236),
                 outer_fill: Color32::from_rgb(241, 243, 248),
                 card_fill: Color32::from_rgb(255, 255, 255),
-                card_stroke: Color32::from_rgb(224, 227, 235),
+                card_stroke: Color32::from_rgb(224, 228, 236),
                 header_fill: Color32::from_rgb(249, 250, 252),
                 status_fill: Color32::from_rgb(245, 246, 250),
-                preview_fill: Color32::from_rgb(250, 251, 254),
-                text_primary: Color32::from_rgb(24, 24, 28),
-                text_secondary: Color32::from_rgb(98, 106, 120),
-                text_muted: Color32::from_rgb(120, 128, 142),
-                row_selected: Color32::from_rgba_unmultiplied(10, 132, 255, 32),
-                row_selected_stroke: Color32::from_rgb(10, 132, 255),
-                row_selected_text: Color32::from_rgb(15, 23, 42),
-                row_hover: Color32::from_rgba_unmultiplied(0, 0, 0, 11),
-                row_zebra: Color32::from_rgba_unmultiplied(0, 0, 0, 6),
-                sidebar_selected: Color32::from_rgb(255, 255, 255),
-                sidebar_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+                preview_fill: Color32::from_rgb(235, 238, 245),
+                text_primary: Color32::from_rgb(24, 26, 32),
+                text_secondary: Color32::from_rgb(95, 103, 118),
+                text_muted: Color32::from_rgb(122, 130, 145),
+                row_selected: Color32::from_rgb(29, 112, 236),
+                row_selected_stroke: Color32::from_rgb(29, 112, 236),
+                row_selected_text: Color32::WHITE,
+                row_hover: Color32::from_rgba_unmultiplied(15, 23, 42, 10),
+                row_zebra: Color32::from_rgba_unmultiplied(15, 23, 42, 4),
+                sidebar_selected: Color32::from_rgb(219, 232, 250),
+                sidebar_hover: Color32::from_rgba_unmultiplied(15, 23, 42, 10),
                 modal_fill: Color32::from_rgb(255, 255, 255),
                 modal_stroke: Color32::from_rgb(218, 222, 230),
             }
         } else {
             Self {
                 light: false,
-                top_bar_fill: Color32::from_rgb(38, 39, 44),
-                top_bar_stroke: Color32::from_rgb(56, 58, 64),
-                sidebar_fill: Color32::from_rgb(34, 35, 40),
-                sidebar_stroke: Color32::from_rgb(54, 56, 62),
-                outer_fill: Color32::from_rgb(28, 29, 34),
-                card_fill: Color32::from_rgb(33, 34, 39),
-                card_stroke: Color32::from_rgb(54, 56, 62),
-                header_fill: Color32::from_rgb(37, 38, 44),
-                status_fill: Color32::from_rgb(36, 37, 42),
-                preview_fill: Color32::from_rgb(36, 37, 42),
-                text_primary: Color32::from_rgb(236, 237, 242),
-                text_secondary: Color32::from_rgb(152, 154, 162),
-                text_muted: Color32::from_rgb(142, 144, 152),
-                row_selected: Color32::from_rgb(10, 102, 204),
-                row_selected_stroke: Color32::from_rgb(80, 170, 255),
+                top_bar_fill: Color32::from_rgb(36, 38, 44),
+                top_bar_stroke: Color32::from_rgb(54, 56, 64),
+                sidebar_fill: Color32::from_rgb(30, 32, 38),
+                sidebar_stroke: Color32::from_rgb(50, 52, 60),
+                outer_fill: Color32::from_rgb(24, 25, 30),
+                card_fill: Color32::from_rgb(26, 27, 32),
+                card_stroke: Color32::from_rgb(50, 52, 60),
+                header_fill: Color32::from_rgb(34, 35, 42),
+                status_fill: Color32::from_rgb(33, 35, 41),
+                preview_fill: Color32::from_rgb(33, 35, 42),
+                text_primary: Color32::from_rgb(236, 238, 243),
+                text_secondary: Color32::from_rgb(152, 156, 166),
+                text_muted: Color32::from_rgb(138, 142, 152),
+                row_selected: Color32::from_rgb(29, 112, 236),
+                row_selected_stroke: Color32::from_rgb(80, 165, 255),
                 row_selected_text: Color32::WHITE,
-                row_hover: Color32::from_rgb(48, 50, 56),
-                row_zebra: Color32::from_rgb(36, 37, 42),
-                sidebar_selected: Color32::from_rgb(54, 56, 63),
-                sidebar_hover: Color32::from_rgb(45, 47, 53),
-                modal_fill: Color32::from_rgb(38, 39, 44),
-                modal_stroke: Color32::from_rgb(72, 74, 82),
+                row_hover: Color32::from_rgb(44, 46, 54),
+                row_zebra: Color32::from_rgb(30, 31, 37),
+                sidebar_selected: Color32::from_rgb(46, 56, 74),
+                sidebar_hover: Color32::from_rgb(40, 42, 49),
+                modal_fill: Color32::from_rgb(36, 38, 44),
+                modal_stroke: Color32::from_rgb(68, 70, 80),
             }
         }
     }
@@ -1688,8 +1688,8 @@ impl FastExplorerApp {
                     let mut unpin_target: Option<PathBuf> = None;
 
                     ui.label(
-                        RichText::new("Quick access")
-                            .size(11.5)
+                        RichText::new("PLACES")
+                            .size(10.5)
                             .strong()
                             .color(th.text_muted),
                     );
@@ -1697,11 +1697,10 @@ impl FastExplorerApp {
 
                     for place in &self.pinned_places {
                         let selected = self.current_path == place.path;
-                        let tex_id = self.get_sidebar_icon(&place.path).map(|t| t.id());
                         let (clicked, hovered, _resp) = sidebar_row(
                             ui,
                             &place.label,
-                            tex_id,
+                            sidebar_kind_for_label(&place.label),
                             selected,
                             any_drag_active,
                             false,
@@ -1715,9 +1714,19 @@ impl FastExplorerApp {
                         }
                     }
 
+                    if !self.custom_pins.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("BOOKMARKS")
+                                .size(10.5)
+                                .strong()
+                                .color(th.text_muted),
+                        );
+                        ui.add_space(4.0);
+                    }
+
                     for pin_path in &self.custom_pins {
                         let selected = self.current_path == *pin_path;
-                        let tex_id = self.get_sidebar_icon(pin_path).map(|t| t.id());
                         let label = pin_path
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
@@ -1725,7 +1734,7 @@ impl FastExplorerApp {
                         let (clicked, hovered, resp) = sidebar_row(
                             ui,
                             &label,
-                            tex_id,
+                            SidebarIconKind::Folder,
                             selected,
                             any_drag_active,
                             true,
@@ -1747,8 +1756,8 @@ impl FastExplorerApp {
 
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("Locations")
-                            .size(11.5)
+                        RichText::new("DRIVES")
+                            .size(10.5)
                             .strong()
                             .color(th.text_muted),
                     );
@@ -2979,14 +2988,14 @@ impl FastExplorerApp {
                     ui.add_space(12.0);
                     ui.label(
                         RichText::new(&entry.name)
-                            .size(14.0)
+                            .size(14.5)
                             .strong()
-                            .color(Color32::WHITE),
+                            .color(th.text_primary),
                     );
                     ui.label(
                         RichText::new(&entry.type_name)
                             .size(12.0)
-                            .color(Color32::from_rgb(152, 152, 158)),
+                            .color(th.text_secondary),
                     );
                     ui.add_space(8.0);
                     ui.separator();
@@ -2996,13 +3005,13 @@ impl FastExplorerApp {
                         ui.label(
                             RichText::new(format!("Size: {}", format_size(entry.size)))
                                 .size(12.0)
-                                .color(Color32::from_rgb(200, 200, 205)),
+                                .color(th.text_secondary),
                         );
                     }
                     ui.label(
                         RichText::new(format!("Modified: {}", format_timestamp(entry.modified_secs)))
                             .size(12.0)
-                            .color(Color32::from_rgb(200, 200, 205)),
+                            .color(th.text_secondary),
                     );
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
@@ -3617,10 +3626,124 @@ fn sidebar_drive_row(
     (resp.clicked(), chev_resp.clicked(), hovered, resp)
 }
 
+#[derive(Clone, Copy)]
+enum SidebarIconKind {
+    Home,
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Music,
+    Videos,
+    Folder,
+}
+
+fn sidebar_kind_for_label(label: &str) -> SidebarIconKind {
+    match label.to_ascii_lowercase().as_str() {
+        "home" => SidebarIconKind::Home,
+        "desktop" => SidebarIconKind::Desktop,
+        "documents" => SidebarIconKind::Documents,
+        "downloads" => SidebarIconKind::Downloads,
+        "pictures" => SidebarIconKind::Pictures,
+        "music" => SidebarIconKind::Music,
+        "videos" => SidebarIconKind::Videos,
+        _ => SidebarIconKind::Folder,
+    }
+}
+
+fn paint_sidebar_outline_icon(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    kind: SidebarIconKind,
+    color: Color32,
+) {
+    let s = Stroke::new(1.4_f32, color);
+    let c = rect.center();
+    let p = |dx: f32, dy: f32| egui::pos2(c.x + dx, c.y + dy);
+    match kind {
+        SidebarIconKind::Home => {
+            painter.line_segment([p(-6.0, 0.0), p(0.0, -5.5)], s);
+            painter.line_segment([p(0.0, -5.5), p(6.0, 0.0)], s);
+            painter.line_segment([p(-4.5, -1.0), p(-4.5, 5.5)], s);
+            painter.line_segment([p(4.5, -1.0), p(4.5, 5.5)], s);
+            painter.line_segment([p(-4.5, 5.5), p(4.5, 5.5)], s);
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(-1.5, 1.5), p(1.5, 5.5)),
+                Rounding::ZERO,
+                s,
+            );
+        }
+        SidebarIconKind::Desktop => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(-6.0, -5.0), p(6.0, 2.5)),
+                Rounding::same(1.5),
+                s,
+            );
+            painter.line_segment([p(0.0, 2.5), p(0.0, 5.0)], s);
+            painter.line_segment([p(-3.5, 5.0), p(3.5, 5.0)], s);
+        }
+        SidebarIconKind::Documents => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(-4.5, -5.5), p(4.5, 5.5)),
+                Rounding::same(1.5),
+                s,
+            );
+            painter.line_segment([p(-2.5, -1.5), p(2.5, -1.5)], s);
+            painter.line_segment([p(-2.5, 1.5), p(2.5, 1.5)], s);
+        }
+        SidebarIconKind::Downloads => {
+            painter.line_segment([p(0.0, -5.5), p(0.0, 2.0)], s);
+            painter.line_segment([p(-3.0, -1.0), p(0.0, 2.2)], s);
+            painter.line_segment([p(3.0, -1.0), p(0.0, 2.2)], s);
+            painter.line_segment([p(-5.5, 2.5), p(-5.5, 5.0)], s);
+            painter.line_segment([p(-5.5, 5.0), p(5.5, 5.0)], s);
+            painter.line_segment([p(5.5, 2.5), p(5.5, 5.0)], s);
+        }
+        SidebarIconKind::Pictures => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(-5.5, -4.5), p(5.5, 4.5)),
+                Rounding::same(1.5),
+                s,
+            );
+            painter.circle_filled(p(-2.5, -1.8), 1.1, color);
+            painter.line_segment([p(-4.5, 3.2), p(-1.0, 0.2)], s);
+            painter.line_segment([p(-1.0, 0.2), p(1.5, 2.2)], s);
+            painter.line_segment([p(1.5, 2.2), p(4.5, -0.5)], s);
+        }
+        SidebarIconKind::Music => {
+            painter.circle_stroke(p(-2.5, 3.5), 1.8, s);
+            painter.circle_stroke(p(3.5, 2.5), 1.8, s);
+            painter.line_segment([p(-0.7, 3.5), p(-0.7, -4.5)], s);
+            painter.line_segment([p(5.3, 2.5), p(5.3, -5.5)], s);
+            painter.line_segment([p(-0.7, -4.5), p(5.3, -5.5)], s);
+        }
+        SidebarIconKind::Videos => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(-5.5, -4.5), p(5.5, 4.5)),
+                Rounding::same(1.5),
+                s,
+            );
+            painter.line_segment([p(-1.5, -2.2), p(2.5, 0.0)], s);
+            painter.line_segment([p(2.5, 0.0), p(-1.5, 2.2)], s);
+            painter.line_segment([p(-1.5, -2.2), p(-1.5, 2.2)], s);
+        }
+        SidebarIconKind::Folder => {
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(-5.5, -3.0), p(5.5, 4.5)),
+                Rounding::same(1.5),
+                s,
+            );
+            painter.line_segment([p(-5.5, -3.0), p(-4.5, -5.0)], s);
+            painter.line_segment([p(-4.5, -5.0), p(-1.0, -5.0)], s);
+            painter.line_segment([p(-1.0, -5.0), p(0.5, -3.0)], s);
+        }
+    }
+}
+
 fn sidebar_row(
     ui: &mut egui::Ui,
     label: &str,
-    tex_id: Option<egui::TextureId>,
+    icon_kind: SidebarIconKind,
     selected: bool,
     is_dragging: bool,
     show_pin_badge: bool,
@@ -3654,22 +3777,33 @@ fn sidebar_row(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     row_ui.set_clip_rect(ui.clip_rect().intersect(content_rect));
-    row_ui.add_space(6.0);
-    if let Some(id) = tex_id {
-        row_ui.image((id, Vec2::splat(17.0)));
-    } else {
-        row_ui.add_space(17.0);
-    }
     row_ui.add_space(7.0);
+    let (icon_rect, _) = row_ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+    let icon_color = if selected {
+        if th.light {
+            Color32::from_rgb(29, 112, 236)
+        } else {
+            Color32::from_rgb(130, 185, 255)
+        }
+    } else {
+        th.text_secondary
+    };
+    paint_sidebar_outline_icon(row_ui.painter(), icon_rect, icon_kind, icon_color);
+    row_ui.add_space(7.0);
+    let label_color = if selected {
+        if th.light {
+            Color32::from_rgb(15, 23, 42)
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        th.text_primary
+    };
     row_ui.add(
         egui::Label::new(
             RichText::new(label)
                 .size(13.0)
-                .color(if selected {
-                    th.row_selected_text
-                } else {
-                    th.text_primary
-                }),
+                .color(label_color),
         )
         .truncate()
         .selectable(false),
