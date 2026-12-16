@@ -6,7 +6,7 @@ mod shell_win;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,9 @@ use egui::{
 };
 
 use fs_worker::{
-    format_size, format_timestamp, sort_entries, spawn_dir_worker, spawn_icon_worker, FileEntry,
-    IconReq, IconResp, LoadDirReq, LoadDirResp, SortCol, SortDir,
+    format_size, format_timestamp, sort_entries, spawn_dir_worker, spawn_folder_size_worker,
+    spawn_icon_worker, FileEntry, FolderSizeReq, FolderSizeResp, IconReq, IconResp, LoadDirReq,
+    LoadDirResp, SortCol, SortDir,
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
@@ -358,6 +359,11 @@ struct FastExplorerApp {
     search_tx: Sender<SearchReq>,
     search_rx: Receiver<SearchResp>,
     index_stats: Arc<IndexStats>,
+    folder_size_tx: Sender<FolderSizeReq>,
+    folder_size_rx: Receiver<FolderSizeResp>,
+    folder_size_seq: Arc<AtomicU64>,
+    folder_size_cache: HashMap<PathBuf, (u64, bool)>,
+    last_folder_size_req: Option<PathBuf>,
 
     // GPU Texture Cache
     textures: HashMap<String, TextureHandle>,
@@ -389,6 +395,15 @@ impl FastExplorerApp {
         let index_stats = spawn_indexer_and_search(
             search_worker_rx,
             search_worker_tx,
+            cc.egui_ctx.clone(),
+        );
+        let (folder_size_tx, folder_size_worker_rx) = unbounded();
+        let (folder_size_worker_tx, folder_size_rx) = unbounded();
+        let folder_size_seq = Arc::new(AtomicU64::new(0));
+        spawn_folder_size_worker(
+            folder_size_worker_rx,
+            folder_size_worker_tx,
+            Arc::clone(&folder_size_seq),
             cc.egui_ctx.clone(),
         );
         let (bg_refresh_tx, bg_refresh_rx) = unbounded();
@@ -543,6 +558,11 @@ impl FastExplorerApp {
             search_tx,
             search_rx,
             index_stats,
+            folder_size_tx,
+            folder_size_rx,
+            folder_size_seq,
+            folder_size_cache: HashMap::new(),
+            last_folder_size_req: None,
 
             textures: HashMap::new(),
             requested_icons: HashSet::new(),
@@ -696,10 +716,64 @@ impl FastExplorerApp {
         }
         self.next_dir_seq += 1;
         self.dir_seq = self.next_dir_seq;
+        self.folder_size_cache.remove(&self.current_path);
+        if self.last_folder_size_req.as_ref() == Some(&self.current_path) {
+            self.last_folder_size_req = None;
+        }
         let _ = self.dir_tx.send(LoadDirReq {
             seq: self.dir_seq,
             path: self.current_path.clone(),
         });
+    }
+
+    fn ensure_folder_size_requested(&mut self) {
+        if self.is_searching() {
+            return;
+        }
+        // Prefer calculating selected folder size if a single subfolder is selected; otherwise current folder
+        let target = if self.selected_paths.len() <= 1 {
+            self.selected_path
+                .as_ref()
+                .filter(|p| p.is_dir() && p.parent().is_some())
+                .cloned()
+                .or_else(|| {
+                    if self.current_path.parent().is_some() {
+                        Some(self.current_path.clone())
+                    } else {
+                        None
+                    }
+                })
+        } else if self.current_path.parent().is_some() {
+            Some(self.current_path.clone())
+        } else {
+            None
+        };
+
+        // Ensure current folder is queued first if neither cached nor requested
+        let cur_needs = self.current_path.parent().is_some()
+            && !self.folder_size_cache.contains_key(&self.current_path);
+        let req_path = if cur_needs {
+            Some(self.current_path.clone())
+        } else if let Some(t) = target {
+            if !self.folder_size_cache.contains_key(&t) {
+                Some(t)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(p) = req_path {
+            if self.last_folder_size_req.as_ref() != Some(&p) {
+                if self.folder_size_cache.len() > 256 {
+                    self.folder_size_cache.clear();
+                }
+                let seq = self.folder_size_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                self.last_folder_size_req = Some(p.clone());
+                let _ = self.folder_size_tx.send(FolderSizeReq { seq, path: p });
+            }
+        }
     }
 
     fn swap_tab_pane(&mut self, idx: usize) {
@@ -866,6 +940,10 @@ impl FastExplorerApp {
     fn refresh(&mut self) {
         self.drives = get_drives();
         let p = self.current_path.clone();
+        self.folder_size_cache.remove(&p);
+        if self.last_folder_size_req.as_ref() == Some(&p) {
+            self.last_folder_size_req = None;
+        }
         self.load_dir(p, false);
     }
 
@@ -1064,6 +1142,13 @@ impl FastExplorerApp {
                 img,
                 TextureOptions::LINEAR,
             ));
+        }
+
+        while let Ok(resp) = self.folder_size_rx.try_recv() {
+            if resp.seq == self.folder_size_seq.load(Ordering::Relaxed) || resp.done {
+                self.folder_size_cache
+                    .insert(resp.path, (resp.bytes, resp.done));
+            }
         }
 
         while let Ok(ev) = self.update_rx.try_recv() {
@@ -3972,14 +4057,39 @@ impl FastExplorerApp {
                         ui.label(
                             RichText::new(msg)
                                 .size(12.0)
-                                .color(Color32::from_rgb(180, 180, 180)),
+                                .color(th.text_secondary),
                         );
                     } else {
                         ui.label(
                             RichText::new(format!("{count} items"))
                                 .size(12.0)
-                                .color(Color32::from_rgb(180, 180, 180)),
+                                .color(th.text_secondary),
                         );
+                        let cur_size_text = if self.current_path.parent().is_none() {
+                            self.drives
+                                .iter()
+                                .find(|d| d.path == self.current_path)
+                                .filter(|d| d.total_bytes > 0)
+                                .map(|d| format_size(d.total_bytes.saturating_sub(d.free_bytes)))
+                        } else if let Some(&(bytes, done)) =
+                            self.folder_size_cache.get(&self.current_path)
+                        {
+                            if done {
+                                Some(format_size(bytes))
+                            } else {
+                                Some(format!("{}...", format_size(bytes)))
+                            }
+                        } else {
+                            Some("...".to_string())
+                        };
+                        if let Some(sz_str) = cur_size_text {
+                            ui.separator();
+                            ui.label(
+                                RichText::new(sz_str)
+                                    .size(12.0)
+                                    .color(th.text_secondary),
+                            );
+                        }
                     }
                     if self.loading {
                         ui.separator();
@@ -4012,7 +4122,7 @@ impl FastExplorerApp {
                         ui.label(
                             RichText::new(sel_msg)
                                 .size(12.0)
-                                .color(Color32::from_rgb(200, 200, 200)),
+                                .color(th.text_primary),
                         );
                     } else if let Some(sel) = &self.selected_path {
                         if let Some(entry) = self.active_entries().iter().find(|e| &e.path == sel) {
@@ -4020,11 +4130,21 @@ impl FastExplorerApp {
                             let info = if self.is_searching() {
                                 entry.path.display().to_string()
                             } else if entry.is_dir {
-                                entry.name.clone()
+                                if let Some(&(bytes, done)) =
+                                    self.folder_size_cache.get(&entry.path)
+                                {
+                                    if done {
+                                        format!("{} ({})", entry.name, format_size(bytes))
+                                    } else {
+                                        format!("{} ({}...)", entry.name, format_size(bytes))
+                                    }
+                                } else {
+                                    entry.name.clone()
+                                }
                             } else {
                                 format!("{} ({})", entry.name, format_size(entry.size))
                             };
-                            ui.label(RichText::new(info).size(12.0).color(Color32::from_rgb(200, 200, 200)));
+                            ui.label(RichText::new(info).size(12.0).color(th.text_primary));
                         }
                     }
 
@@ -5205,6 +5325,7 @@ impl eframe::App for FastExplorerApp {
         }
         self.was_focused = is_focused;
         self.poll_workers(ctx);
+        self.ensure_folder_size_requested();
         self.handle_shortcuts(ctx);
         self.render_top_bar(ctx);
         self.render_sidebar(ctx);

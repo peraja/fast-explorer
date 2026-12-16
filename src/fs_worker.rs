@@ -334,3 +334,92 @@ fn _now_secs() -> i64 {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
 }
+
+pub struct FolderSizeReq {
+    pub seq: u64,
+    pub path: PathBuf,
+}
+
+pub struct FolderSizeResp {
+    pub seq: u64,
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub done: bool,
+}
+
+pub fn spawn_folder_size_worker(
+    req_rx: Receiver<FolderSizeReq>,
+    resp_tx: Sender<FolderSizeResp>,
+    latest_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ctx: egui::Context,
+) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    std::thread::spawn(move || {
+        while let Ok(mut req) = req_rx.recv() {
+            while let Ok(newer) = req_rx.try_recv() {
+                req = newer;
+            }
+            if req.seq != latest_seq.load(Ordering::Relaxed) {
+                continue;
+            }
+            let mut total: u64 = 0;
+            let mut stack: Vec<PathBuf> = vec![req.path.clone()];
+            let mut visited: usize = 0;
+            let mut last_emit = Instant::now();
+            let mut cancelled = false;
+
+            while let Some(dir) = stack.pop() {
+                if latest_seq.load(Ordering::Relaxed) != req.seq {
+                    cancelled = true;
+                    break;
+                }
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for entry in rd.flatten() {
+                        visited += 1;
+                        if (visited & 255) == 0 {
+                            if latest_seq.load(Ordering::Relaxed) != req.seq {
+                                cancelled = true;
+                                break;
+                            }
+                            if last_emit.elapsed() >= Duration::from_millis(120) {
+                                last_emit = Instant::now();
+                                let _ = resp_tx.send(FolderSizeResp {
+                                    seq: req.seq,
+                                    path: req.path.clone(),
+                                    bytes: total,
+                                    done: false,
+                                });
+                                ctx.request_repaint();
+                            }
+                        }
+                        if let Ok(ft) = entry.file_type() {
+                            if ft.is_symlink() {
+                                continue;
+                            }
+                            if ft.is_dir() {
+                                stack.push(entry.path());
+                            } else if let Ok(meta) = entry.metadata() {
+                                total = total.saturating_add(meta.len());
+                            }
+                        }
+                    }
+                }
+                if cancelled {
+                    break;
+                }
+            }
+
+            if !cancelled && latest_seq.load(Ordering::Relaxed) == req.seq {
+                let _ = resp_tx.send(FolderSizeResp {
+                    seq: req.seq,
+                    path: req.path,
+                    bytes: total,
+                    done: true,
+                });
+                ctx.request_repaint();
+            }
+        }
+    });
+}
