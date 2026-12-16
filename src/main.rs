@@ -23,14 +23,15 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
-    apply_window_backdrop, compress_to_zip, extract_archive, find_notepad_pp, get_clipboard_files,
-    get_drives, get_known_folders, get_primary_screen_size, is_active_window_maximized,
-    is_archive_path, is_image_path, is_vk_down, load_blurred_wallpaper, maximize_active_window,
+    apply_window_backdrop, compress_to_zip, disable_win_e_handler, enable_win_e_handler,
+    extract_archive, find_notepad_pp, get_clipboard_files, get_drives, get_known_folders,
+    get_primary_screen_size, is_active_window_maximized, is_archive_path, is_image_path,
+    is_vk_down, is_win_e_enabled, load_blurred_wallpaper, maximize_active_window,
     minimize_active_window, move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal,
     open_in_windows_explorer, open_with_dialog, open_with_shell, permanently_delete_many,
-    preview_with_peek, set_clipboard_files, set_desktop_background, show_properties_dialog,
-    spawn_dir_watcher, start_os_files_drag, toggle_maximize_active_window,
-    transfer_items_with_shell, IconRgba, SidebarPlace,
+    preview_with_peek, run_uninstall_cleanup, set_clipboard_files, set_desktop_background,
+    show_properties_dialog, spawn_dir_watcher, start_os_files_drag, sync_win_e_copy_if_enabled,
+    toggle_maximize_active_window, transfer_items_with_shell, IconRgba, SidebarPlace,
 };
 
 #[derive(Clone, Copy)]
@@ -302,6 +303,9 @@ struct FastExplorerApp {
     backdrop_applied: bool,
     last_maximized: bool,
     last_win_size: [f32; 2],
+    setup_done: bool,
+    win_e_enabled: bool,
+    setup_status_err: Option<String>,
 
     // Marquee rubber-band selection state
     marquee_start: Option<egui::Pos2>,
@@ -388,6 +392,10 @@ impl FastExplorerApp {
         });
         let _ = watch_tx.send(initial_path.clone());
         let has_notepad_pp = find_notepad_pp().is_some();
+        let win_e_enabled = is_win_e_enabled();
+        if win_e_enabled {
+            std::thread::spawn(sync_win_e_copy_if_enabled);
+        }
         let folder_prefs = load_folder_prefs();
 
         let pinned_places = get_known_folders();
@@ -466,6 +474,9 @@ impl FastExplorerApp {
             backdrop_applied: false,
             last_maximized: settings.maximized,
             last_win_size: [settings.width, settings.height],
+            setup_done: settings.setup_done,
+            win_e_enabled,
+            setup_status_err: None,
 
             marquee_start: None,
             marquee_base: HashSet::new(),
@@ -536,6 +547,7 @@ impl FastExplorerApp {
             maximized: self.last_maximized,
             width: self.last_win_size[0],
             height: self.last_win_size[1],
+            setup_done: self.setup_done,
         });
     }
 
@@ -2024,6 +2036,24 @@ impl FastExplorerApp {
                             self.sync_visuals(ui.ctx());
                             apply_window_backdrop(self.light_mode);
                             self.save_current_app_settings();
+                        }
+                        ui.separator();
+                        let mut want_win_e = self.win_e_enabled;
+                        if ui
+                            .checkbox(&mut want_win_e, "Buka dengan Win + E")
+                            .on_hover_text(
+                                "Jadikan Fast Explorer sebagai default saat menekan Win + E (bisa dimatikan kapan saja)",
+                            )
+                            .changed()
+                        {
+                            if want_win_e {
+                                if enable_win_e_handler().is_ok() {
+                                    self.win_e_enabled = true;
+                                }
+                            } else {
+                                disable_win_e_handler();
+                                self.win_e_enabled = false;
+                            }
                         }
                     });
                     let group_label = match self.group_by {
@@ -5059,11 +5089,117 @@ impl eframe::App for FastExplorerApp {
         self.render_central_panel(ctx);
         self.render_quick_look(ctx);
         self.render_bg_context_menu(ctx);
+        self.render_welcome_setup(ctx);
         self.handle_drag_and_drop(ctx);
     }
 }
 
 impl FastExplorerApp {
+    fn render_welcome_setup(&mut self, ctx: &egui::Context) {
+        if self.setup_done || self.win_e_enabled {
+            return;
+        }
+        let th = self.theme();
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("welcome_setup_backdrop"))
+            .fixed_pos(screen.min)
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                let (r, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    r,
+                    Rounding::ZERO,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 115),
+                );
+            });
+
+        egui::Window::new("Selamat Datang di Fast Explorer")
+            .collapsible(false)
+            .resizable(false)
+            .title_bar(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(410.0, 230.0))
+            .order(egui::Order::Tooltip)
+            .frame(
+                egui::Frame::none()
+                    .fill(th.modal_fill)
+                    .stroke(Stroke::new(1.0_f32, th.modal_stroke))
+                    .rounding(Rounding::same(14.0))
+                    .inner_margin(egui::Margin::same(22.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, 10.0),
+                        blur: 28.0,
+                        spread: 0.0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 80),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Selamat Datang di Fast Explorer")
+                        .size(17.5)
+                        .strong()
+                        .color(th.text_primary),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Mau buka Fast Explorer otomatis setiap kali menekan tombol Win + E?")
+                        .size(13.5)
+                        .color(th.text_primary),
+                );
+                ui.add_space(10.0);
+                for point in [
+                    "• Aman, tanpa izin Administrator",
+                    "• Tetap normal walau file di folder Downloads dipindah/dihapus",
+                    "• Bisa dikembalikan ke Windows Explorer kapan saja lewat menu View atau Settings → Apps",
+                ] {
+                    ui.label(RichText::new(point).size(12.0).color(th.text_secondary));
+                    ui.add_space(2.0);
+                }
+                if let Some(err) = &self.setup_status_err {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(err).size(11.5).color(Color32::from_rgb(220, 60, 60)));
+                }
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let primary = egui::Button::new(
+                        RichText::new("Ya, Aktifkan Win + E")
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(29, 112, 236))
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(165.0, 32.0));
+                    if ui.add(primary).clicked() {
+                        match enable_win_e_handler() {
+                            Ok(()) => {
+                                self.win_e_enabled = true;
+                                self.setup_done = true;
+                                self.setup_status_err = None;
+                                self.save_current_app_settings();
+                            }
+                            Err(e) => {
+                                self.setup_status_err = Some(e);
+                            }
+                        }
+                    }
+                    ui.add_space(6.0);
+                    let later = egui::Button::new(
+                        RichText::new("Nanti Saja")
+                            .size(13.0)
+                            .color(th.text_primary),
+                    )
+                    .rounding(Rounding::same(8.0))
+                    .min_size(Vec2::new(96.0, 32.0));
+                    if ui.add(later).clicked() {
+                        self.setup_done = true;
+                        self.setup_status_err = None;
+                        self.save_current_app_settings();
+                    }
+                });
+            });
+    }
+
     fn handle_drag_and_drop(&mut self, ctx: &egui::Context) {
         // 1. External / OLE files dropped into Fast Explorer
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -5426,6 +5562,7 @@ struct AppSettings {
     maximized: bool,
     width: f32,
     height: f32,
+    setup_done: bool,
 }
 
 impl Default for AppSettings {
@@ -5435,6 +5572,7 @@ impl Default for AppSettings {
             maximized: false,
             width: 1120.0,
             height: 720.0,
+            setup_done: false,
         }
     }
 }
@@ -5457,6 +5595,7 @@ fn load_app_settings() -> AppSettings {
             match k.trim() {
                 "light_mode" => cfg.light_mode = v.trim() != "false",
                 "maximized" => cfg.maximized = v.trim() == "true",
+                "setup_done" => cfg.setup_done = v.trim() == "true",
                 "width" => {
                     if let Ok(w) = v.trim().parse::<f32>() {
                         if w >= 400.0 {
@@ -5486,8 +5625,8 @@ fn save_app_settings(cfg: &AppSettings) {
         let _ = std::fs::create_dir_all(parent);
     }
     let body = format!(
-        "light_mode={}\nmaximized={}\nwidth={:.0}\nheight={:.0}\n",
-        cfg.light_mode, cfg.maximized, cfg.width, cfg.height
+        "light_mode={}\nmaximized={}\nwidth={:.0}\nheight={:.0}\nsetup_done={}\n",
+        cfg.light_mode, cfg.maximized, cfg.width, cfg.height, cfg.setup_done
     );
     let _ = std::fs::write(path, body);
 }
@@ -5659,6 +5798,11 @@ fn main() -> eframe::Result<()> {
         let log_path = std::env::temp_dir().join("fast-explorer-crash.log");
         let _ = std::fs::write(log_path, format!("{info}\n"));
     }));
+
+    if std::env::args().any(|a| a == "--uninstall") {
+        run_uninstall_cleanup();
+        return Ok(());
+    }
 
     let (initial_path, initial_select) = parse_startup_target();
     let settings = load_app_settings();

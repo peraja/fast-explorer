@@ -38,11 +38,15 @@ use windows::Win32::UI::Shell::{
     SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
     SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
 };
+use windows::Win32::System::Registry::{
+    RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOpenKeyExW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_READ, REG_SZ,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetForegroundWindow, GetIconInfo, GetSystemMetrics, IsZoomed, ShowWindow,
-    SystemParametersInfoW, HICON, ICONINFO, SM_CXSCREEN, SM_CYSCREEN, SPIF_SENDCHANGE,
-    SPIF_UPDATEINIFILE, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    DestroyIcon, GetForegroundWindow, GetIconInfo, GetSystemMetrics, IsZoomed, MessageBoxW,
+    ShowWindow, SystemParametersInfoW, HICON, ICONINFO, MB_ICONINFORMATION, MB_OK, SM_CXSCREEN,
+    SM_CYSCREEN, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_GETDESKWALLPAPER, SPI_SETDESKWALLPAPER,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
 #[derive(Clone, Debug)]
@@ -1241,4 +1245,179 @@ pub fn spawn_dir_watcher(
         }
     });
     watch_tx
+}
+
+const WIN_E_CLSID_SUBKEY: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
+const WIN_E_CMD_SUBKEY: &str =
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
+const UNINSTALL_SUBKEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\FastExplorer";
+
+fn local_managed_exe_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("FastExplorer").join("fast-explorer.exe"))
+}
+
+fn reg_set_sz(hkey: HKEY, name: Option<&str>, value: &str) -> bool {
+    let wname = name.map(to_wide_str);
+    let wval = to_wide_str(value);
+    let bytes = unsafe {
+        std::slice::from_raw_parts(wval.as_ptr() as *const u8, wval.len() * 2)
+    };
+    unsafe {
+        RegSetValueExW(
+            hkey,
+            wname.as_ref().map(|w| PCWSTR(w.as_ptr())).unwrap_or(PCWSTR::null()),
+            0,
+            REG_SZ,
+            Some(bytes),
+        )
+        .is_ok()
+    }
+}
+
+pub fn is_win_e_enabled() -> bool {
+    let subkey = to_wide_str(WIN_E_CMD_SUBKEY);
+    let mut hkey = HKEY::default();
+    let ok = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(subkey.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_ok()
+    };
+    if ok {
+        unsafe {
+            let _ = RegCloseKey(hkey);
+        }
+    }
+    ok
+}
+
+pub fn enable_win_e_handler() -> Result<(), String> {
+    let cur_exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let target_exe = local_managed_exe_path().unwrap_or_else(|| cur_exe.clone());
+    if cur_exe != target_exe {
+        if let Some(parent) = target_exe.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Keep a safe copy in LocalAppData so deleting the downloaded portable file won't break Win+E
+        if let Err(e) = std::fs::copy(&cur_exe, &target_exe) {
+            if !target_exe.is_file() {
+                return Err(e.to_string());
+            }
+        }
+    }
+
+    let exe_str = target_exe.display().to_string();
+    let cmd_val = format!("\"{exe_str}\"");
+    let subkey = to_wide_str(WIN_E_CMD_SUBKEY);
+    let mut hkey = HKEY::default();
+    unsafe {
+        RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), &mut hkey)
+            .ok()
+            .map_err(|e| e.to_string())?;
+    }
+    let ok1 = reg_set_sz(hkey, None, &cmd_val);
+    let ok2 = reg_set_sz(hkey, Some("DelegateExecute"), "");
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if !ok1 || !ok2 {
+        return Err("Gagal menulis pengaturan Win+E.".to_string());
+    }
+
+    // Register a clean per-user entry in Windows Installed Apps so everyday users can uninstall in 1 click
+    let uninst_key = to_wide_str(UNINSTALL_SUBKEY);
+    let mut uhkey = HKEY::default();
+    if unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(uninst_key.as_ptr()), &mut uhkey).is_ok() } {
+        let _ = reg_set_sz(uhkey, Some("DisplayName"), "Fast Explorer");
+        let _ = reg_set_sz(uhkey, Some("Publisher"), "peraja");
+        let _ = reg_set_sz(uhkey, Some("DisplayVersion"), "0.1.1");
+        let _ = reg_set_sz(uhkey, Some("DisplayIcon"), &exe_str);
+        let _ = reg_set_sz(
+            uhkey,
+            Some("UninstallString"),
+            &format!("\"{exe_str}\" --uninstall"),
+        );
+        unsafe {
+            let _ = RegCloseKey(uhkey);
+        }
+    }
+    Ok(())
+}
+
+pub fn sync_win_e_copy_if_enabled() {
+    if !is_win_e_enabled() {
+        return;
+    }
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(target_exe) = local_managed_exe_path() else {
+        return;
+    };
+    if cur_exe == target_exe {
+        return;
+    }
+    let need_copy = match (std::fs::metadata(&cur_exe), std::fs::metadata(&target_exe)) {
+        (Ok(a), Ok(b)) => {
+            a.len() != b.len()
+                || a.modified().ok() > b.modified().ok()
+        }
+        (Ok(_), Err(_)) => true,
+        _ => false,
+    };
+    if need_copy {
+        if let Some(parent) = target_exe.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::copy(&cur_exe, &target_exe);
+    }
+}
+
+pub fn disable_win_e_handler() {
+    let clsid_key = to_wide_str(WIN_E_CLSID_SUBKEY);
+    let uninst_key = to_wide_str(UNINSTALL_SUBKEY);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(clsid_key.as_ptr()));
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(uninst_key.as_ptr()));
+    }
+}
+
+pub fn run_uninstall_cleanup() {
+    disable_win_e_handler();
+    if let Some(target_exe) = local_managed_exe_path() {
+        if target_exe.is_file() {
+            use std::os::windows::process::CommandExt;
+            let exe_s = target_exe.display().to_string();
+            let dir_s = target_exe
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            let cmd = format!(
+                "ping 127.0.0.1 -n 2 > nul & del /F /Q \"{exe_s}\" & rmdir \"{dir_s}\""
+            );
+            let _ = std::process::Command::new("cmd.exe")
+                .args(["/C", &cmd])
+                .creation_flags(0x08000000)
+                .spawn();
+        }
+    }
+    let title = to_wide_str("Fast Explorer");
+    let msg = to_wide_str(
+        "Fast Explorer telah dinonaktifkan.\nPintasan Win + E sudah kembali ke Windows Explorer bawaan.",
+    );
+    unsafe {
+        let _ = MessageBoxW(
+            HWND::default(),
+            PCWSTR(msg.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONINFORMATION,
+        );
+    }
 }
