@@ -41,7 +41,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetForegroundWindow, GetIconInfo, IsZoomed, ShowWindow, SystemParametersInfoW,
     HICON, ICONINFO, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETDESKWALLPAPER, SW_MAXIMIZE,
-    SW_SHOWNORMAL,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
 };
 
 #[derive(Clone, Debug)]
@@ -943,9 +943,17 @@ pub fn render_pdf_page(path: &Path, page_index: u32, target_width: u32) -> Optio
 }
 
 pub fn apply_window_backdrop(light_mode: bool) {
+    #[repr(C)]
+    struct Margins {
+        left: i32,
+        right: i32,
+        top: i32,
+        bottom: i32,
+    }
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(hwnd: isize, attr: u32, val: *const u32, sz: u32) -> i32;
+        fn DwmExtendFrameIntoClientArea(hwnd: isize, margins: *const Margins) -> i32;
     }
     extern "system" {
         fn GetActiveWindow() -> isize;
@@ -955,10 +963,49 @@ pub fn apply_window_backdrop(light_mode: bool) {
         if hwnd == 0 {
             return;
         }
+        let margins = Margins {
+            left: -1,
+            right: -1,
+            top: -1,
+            bottom: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         let dark: u32 = if light_mode { 0 } else { 1 };
         let _ = DwmSetWindowAttribute(hwnd, 20, &dark, 4); // DWMWA_USE_IMMERSIVE_DARK_MODE
-        let backdrop: u32 = 0; // Solid opaque window (no external desktop/window bleed-through)
+        let corner: u32 = 2; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(hwnd, 33, &corner, 4);
+        let backdrop: u32 = 3; // DWMSBT_TRANSIENTWINDOW (frosted Acrylic blur)
         let _ = DwmSetWindowAttribute(hwnd, 38, &backdrop, 4);
+    }
+}
+
+pub fn minimize_active_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetActiveWindow() -> isize;
+    }
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd != 0 {
+            let _ = ShowWindow(HWND(hwnd as *mut _), SW_MINIMIZE);
+        }
+    }
+}
+
+pub fn toggle_maximize_active_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetActiveWindow() -> isize;
+    }
+    unsafe {
+        let hwnd = GetActiveWindow();
+        if hwnd != 0 {
+            let zoomed = IsZoomed(HWND(hwnd as *mut _)).as_bool();
+            let _ = ShowWindow(
+                HWND(hwnd as *mut _),
+                if zoomed { SW_RESTORE } else { SW_MAXIMIZE },
+            );
+        }
     }
 }
 
