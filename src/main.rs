@@ -2000,18 +2000,21 @@ impl FastExplorerApp {
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
-                                    let lbl = ui.add(
-                                        egui::Label::new(
-                                            RichText::new(format!("📁 {title}"))
-                                                .size(12.0)
-                                                .color(if is_cur {
-                                                    th.text_primary
-                                                } else {
-                                                    th.text_secondary
-                                                }),
+                                    let lbl = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!("📁 {title}"))
+                                                    .size(12.0)
+                                                    .color(if is_cur {
+                                                        th.text_primary
+                                                    } else {
+                                                        th.text_secondary
+                                                    }),
+                                            )
+                                            .selectable(false)
+                                            .sense(Sense::click()),
                                         )
-                                        .sense(Sense::click()),
-                                    );
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                                     if lbl.clicked() {
                                         switch_idx = Some(i);
                                     }
@@ -2019,21 +2022,31 @@ impl FastExplorerApp {
                                         close_idx = Some(i);
                                     }
                                     if tab_count > 1 {
-                                        let close_btn = ui.add(
-                                            egui::Label::new(
-                                                RichText::new("×")
-                                                    .size(12.5)
-                                                    .color(th.text_muted),
+                                        let close_btn = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new("×")
+                                                        .size(12.5)
+                                                        .color(th.text_muted),
+                                                )
+                                                .selectable(false)
+                                                .sense(Sense::click()),
                                             )
-                                            .sense(Sense::click()),
-                                        );
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
                                         if close_btn.clicked() {
                                             close_idx = Some(i);
                                         }
                                     }
                                 });
                             });
-                        if frame_resp.response.middle_clicked() && tab_count > 1 {
+                        let pill_resp = frame_resp
+                            .response
+                            .interact(Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if pill_resp.clicked() && switch_idx.is_none() && close_idx != Some(i) {
+                            switch_idx = Some(i);
+                        }
+                        if pill_resp.middle_clicked() && tab_count > 1 {
                             close_idx = Some(i);
                         }
                     }
@@ -2042,6 +2055,7 @@ impl FastExplorerApp {
                             egui::Button::new(RichText::new("+").size(13.0))
                                 .frame(false),
                         )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text("New Tab (Ctrl+T)")
                         .clicked()
                     {
