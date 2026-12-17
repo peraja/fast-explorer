@@ -1992,6 +1992,7 @@ impl FastExplorerApp {
                         } else {
                             Stroke::NONE
                         };
+                        let mut close_hovered = false;
                         let frame_resp = egui::Frame::none()
                             .fill(fill)
                             .stroke(stroke)
@@ -2022,32 +2023,57 @@ impl FastExplorerApp {
                                         close_idx = Some(i);
                                     }
                                     if tab_count > 1 {
-                                        let close_btn = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new("×")
-                                                        .size(12.5)
-                                                        .color(th.text_muted),
-                                                )
-                                                .selectable(false)
-                                                .sense(Sense::click()),
-                                            )
+                                        let (crect, cresp) = ui.allocate_exact_size(
+                                            Vec2::splat(16.0),
+                                            Sense::click(),
+                                        );
+                                        let cresp = cresp
                                             .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if close_btn.clicked() {
+                                        close_hovered = cresp.hovered();
+                                        if cresp.hovered() {
+                                            ui.painter().circle_filled(
+                                                crect.center(),
+                                                7.5,
+                                                th.sidebar_hover,
+                                            );
+                                        }
+                                        let cc = crect.center();
+                                        let cstroke = Stroke::new(
+                                            1.4_f32,
+                                            if cresp.hovered() {
+                                                th.text_primary
+                                            } else {
+                                                th.text_muted
+                                            },
+                                        );
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(cc.x - 3.0, cc.y - 3.0),
+                                                egui::pos2(cc.x + 3.0, cc.y + 3.0),
+                                            ],
+                                            cstroke,
+                                        );
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(cc.x + 3.0, cc.y - 3.0),
+                                                egui::pos2(cc.x - 3.0, cc.y + 3.0),
+                                            ],
+                                            cstroke,
+                                        );
+                                        if cresp.clicked() {
                                             close_idx = Some(i);
                                         }
                                     }
                                 });
                             });
-                        let pill_resp = frame_resp
-                            .response
-                            .interact(Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if pill_resp.clicked() && switch_idx.is_none() && close_idx != Some(i) {
-                            switch_idx = Some(i);
-                        }
-                        if pill_resp.middle_clicked() && tab_count > 1 {
-                            close_idx = Some(i);
+                        if ui.rect_contains_pointer(frame_resp.response.rect) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if !close_hovered && ui.input(|inp| inp.pointer.primary_clicked()) && switch_idx.is_none() {
+                                switch_idx = Some(i);
+                            }
+                            if tab_count > 1 && ui.input(|inp| inp.pointer.button_clicked(egui::PointerButton::Middle)) {
+                                close_idx = Some(i);
+                            }
                         }
                     }
                     if ui
