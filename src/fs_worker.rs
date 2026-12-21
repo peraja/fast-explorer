@@ -164,7 +164,11 @@ pub fn spawn_dir_worker(
                     }
                 }
                 Err(e) => {
-                    error = Some(e.to_string());
+                    error = Some(match e.raw_os_error() {
+                        Some(21) | Some(1117) => "__EMPTY_DRIVE__".to_string(),
+                        Some(5) => "Akses ditolak untuk folder ini (Access denied).".to_string(),
+                        _ => e.to_string(),
+                    });
                 }
             }
 

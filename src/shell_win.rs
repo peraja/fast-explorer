@@ -13,8 +13,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Storage::FileSystem::{
     FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification,
-    GetDiskFreeSpaceExW, GetLogicalDrives, GetVolumeInformationW, FILE_NOTIFY_CHANGE_DIR_NAME,
-    FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+    FILE_NOTIFY_CHANGE_SIZE,
 };
 use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
@@ -103,6 +104,18 @@ pub fn get_known_folders() -> Vec<SidebarPlace> {
     out
 }
 
+pub fn disable_system_critical_error_popups() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetErrorMode(uMode: u32) -> u32;
+    }
+    const SEM_FAILCRITICALERRORS: u32 = 0x0001;
+    const SEM_NOOPENFILEERRORBOX: u32 = 0x8000;
+    unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+    }
+}
+
 pub fn get_drives() -> Vec<SidebarPlace> {
     let mut out = Vec::new();
     let mask = unsafe { GetLogicalDrives() };
@@ -111,6 +124,13 @@ pub fn get_drives() -> Vec<SidebarPlace> {
             let letter = (b'A' + i as u8) as char;
             let root = format!("{letter}:\\");
             let wide_root = to_wide_str(&root);
+            let drive_type = unsafe { GetDriveTypeW(PCWSTR(wide_root.as_ptr())) };
+            let default_kind = match drive_type {
+                2 => "Removable Disk",
+                4 => "Network Drive",
+                5 => "DVD/CD Drive",
+                _ => "Local Disk",
+            };
             let mut vol_name = [0u16; MAX_PATH as usize];
             let ok = unsafe {
                 GetVolumeInformationW(
@@ -126,24 +146,31 @@ pub fn get_drives() -> Vec<SidebarPlace> {
                 let len = vol_name.iter().position(|&c| c == 0).unwrap_or(0);
                 let name = String::from_utf16_lossy(&vol_name[..len]);
                 if name.is_empty() {
-                    format!("Local Disk ({letter}:)")
+                    format!("{default_kind} ({letter}:)")
                 } else {
                     format!("{name} ({letter}:)")
                 }
+            } else if drive_type == 5 {
+                format!("DVD/CD Drive ({letter}:)")
+            } else if drive_type == 2 {
+                format!("Removable Drive ({letter}:)")
             } else {
                 format!("Drive ({letter}:)")
             };
             let mut free_avail = 0u64;
             let mut total_bytes = 0u64;
             let mut total_free = 0u64;
-            let _ = unsafe {
-                GetDiskFreeSpaceExW(
-                    PCWSTR(wide_root.as_ptr()),
-                    Some(&mut free_avail),
-                    Some(&mut total_bytes),
-                    Some(&mut total_free),
-                )
-            };
+            // Skip disk space query on empty optical/removable media so no OS error is raised
+            if ok.is_ok() || drive_type == 3 {
+                let _ = unsafe {
+                    GetDiskFreeSpaceExW(
+                        PCWSTR(wide_root.as_ptr()),
+                        Some(&mut free_avail),
+                        Some(&mut total_bytes),
+                        Some(&mut total_free),
+                    )
+                };
+            }
             out.push(SidebarPlace {
                 label,
                 path: PathBuf::from(root),
@@ -351,10 +378,80 @@ fn hbitmap_to_rgba(hbmp: HBITMAP) -> Option<IconRgba> {
     }
 }
 
+pub fn is_disk_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "iso" | "img" | "vhd" | "vhdx"))
+        .unwrap_or(false)
+}
+
+pub fn mount_and_open_disk_image(path: &Path) -> Result<PathBuf, String> {
+    use std::os::windows::process::CommandExt;
+    let script = r#"
+$p = $args[0]
+$img = Get-DiskImage -ImagePath $p -ErrorAction SilentlyContinue
+if (-not $img -or -not $img.Attached) {
+    $img = Mount-DiskImage -ImagePath $p -PassThru -ErrorAction Stop
+}
+for ($i = 0; $i -lt 10; $i++) {
+    $v = Get-DiskImage -ImagePath $p -ErrorAction SilentlyContinue | Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveLetter } | Select-Object -First 1
+    if ($v -and $v.DriveLetter) {
+        Write-Output "$($v.DriveLetter):\"
+        exit 0
+    }
+    Start-Sleep -Milliseconds 150
+}
+exit 2
+"#;
+    let output = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            script,
+            &path.display().to_string(),
+        ])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+
+    if output.status.success() {
+        let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if !s.is_empty() {
+            return Ok(PathBuf::from(s));
+        }
+    }
+    Err("Tidak dapat me-mount file disk image.".to_string())
+}
+
+pub fn eject_drive(path: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let drive_arg = path.display().to_string();
+    let trimmed = drive_arg.trim_end_matches('\\');
+    let script = format!(
+        "(New-Object -ComObject Shell.Application).NameSpace(17).ParseName('{trimmed}').InvokeVerb('Eject')"
+    );
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(0x08000000)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 pub fn open_with_shell(path: &Path) {
     let wide_op = to_wide_str("open");
     let wide_path = to_wide(path.as_os_str());
-    unsafe {
+    let ret = unsafe {
         ShellExecuteW(
             HWND::default(),
             PCWSTR(wide_op.as_ptr()),
@@ -362,7 +459,20 @@ pub fn open_with_shell(path: &Path) {
             PCWSTR::null(),
             PCWSTR::null(),
             SW_SHOWNORMAL,
-        );
+        )
+    };
+    if (ret.0 as isize) <= 32 && is_disk_image_path(path) {
+        let wide_mount = to_wide_str("mount");
+        unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(wide_mount.as_ptr()),
+                PCWSTR(wide_path.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+        }
     }
 }
 

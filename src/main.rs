@@ -25,16 +25,17 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use shell_win::{
     apply_window_backdrop, check_for_github_update, cleanup_legacy_folder_override,
-    cleanup_old_exe_on_startup, compress_to_zip, disable_win_e_handler,
-    download_and_install_update, enable_win_e_handler, extract_archive, find_notepad_pp,
-    get_clipboard_files, get_drives, get_known_folders, get_primary_screen_size,
-    is_active_window_maximized, is_archive_path, is_image_path, is_vk_down, is_win_e_enabled,
-    load_blurred_wallpaper, maximize_active_window, minimize_active_window,
-    move_many_to_recycle_bin, open_in_notepad_pp, open_in_terminal, open_in_windows_explorer,
-    open_with_dialog, open_with_shell, permanently_delete_many, preview_with_peek,
-    run_uninstall_cleanup, set_clipboard_files, set_desktop_background, show_properties_dialog,
-    spawn_dir_watcher, start_os_files_drag, sync_win_e_copy_if_enabled,
-    toggle_maximize_active_window, transfer_items_with_shell, IconRgba, SidebarPlace, UpdateInfo,
+    cleanup_old_exe_on_startup, compress_to_zip, disable_system_critical_error_popups,
+    disable_win_e_handler, download_and_install_update, eject_drive, enable_win_e_handler,
+    extract_archive, find_notepad_pp, get_clipboard_files, get_drives, get_known_folders,
+    get_primary_screen_size, is_active_window_maximized, is_archive_path, is_disk_image_path,
+    is_image_path, is_vk_down, is_win_e_enabled, load_blurred_wallpaper, maximize_active_window,
+    minimize_active_window, mount_and_open_disk_image, move_many_to_recycle_bin,
+    open_in_notepad_pp, open_in_terminal, open_in_windows_explorer, open_with_dialog,
+    open_with_shell, permanently_delete_many, preview_with_peek, run_uninstall_cleanup,
+    set_clipboard_files, set_desktop_background, show_properties_dialog, spawn_dir_watcher,
+    start_os_files_drag, sync_win_e_copy_if_enabled, toggle_maximize_active_window,
+    transfer_items_with_shell, IconRgba, SidebarPlace, UpdateInfo,
 };
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -42,6 +43,8 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 enum UpdateEvent {
     CheckDone(Result<Option<UpdateInfo>, String>, bool),
     InstallDone(Result<(), String>),
+    MountDone(Result<PathBuf, String>, PathBuf),
+    EjectDone,
 }
 
 #[derive(Clone, Copy)]
@@ -932,6 +935,22 @@ impl FastExplorerApp {
         }
     }
 
+    fn open_file(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if is_disk_image_path(&path) {
+            self.update_status = Some(("Mounting disk image...".to_string(), Instant::now()));
+            let tx = self.update_tx.clone();
+            let ctx_c = ctx.clone();
+            let orig = path.clone();
+            std::thread::spawn(move || {
+                let res = mount_and_open_disk_image(&orig);
+                let _ = tx.send(UpdateEvent::MountDone(res, orig));
+                ctx_c.request_repaint();
+            });
+        } else {
+            open_with_shell(&path);
+        }
+    }
+
     fn navigate_up(&mut self) {
         if let Some(parent) = self.current_path.parent() {
             self.load_dir(parent.to_path_buf(), true);
@@ -1192,6 +1211,24 @@ impl FastExplorerApp {
                             self.update_err = Some(e);
                         }
                     }
+                }
+                UpdateEvent::MountDone(res, orig_path) => {
+                    self.drives = get_drives();
+                    match res {
+                        Ok(drive_root) => {
+                            self.update_status = None;
+                            self.load_dir(drive_root, true);
+                        }
+                        Err(_) => {
+                            self.update_status = None;
+                            open_with_shell(&orig_path);
+                        }
+                    }
+                }
+                UpdateEvent::EjectDone => {
+                    self.drives = get_drives();
+                    let p = self.current_path.clone();
+                    self.load_dir(p, false);
                 }
             }
         }
@@ -1934,7 +1971,7 @@ impl FastExplorerApp {
                     if sel.is_dir() {
                         self.load_dir(sel, true);
                     } else {
-                        open_with_shell(&sel);
+                        self.open_file(ctx, sel);
                     }
                 }
             } else if !input.modifiers.ctrl && !input.modifiers.alt {
@@ -2177,7 +2214,7 @@ impl FastExplorerApp {
                         if p.is_dir() {
                             self.load_dir(p, true);
                         } else if p.is_file() {
-                            open_with_shell(&p);
+                            self.open_file(ctx, p);
                         }
                     }
 
@@ -2473,11 +2510,12 @@ impl FastExplorerApp {
 
                     let drives = self.drives.clone();
                     let mut toggle_tree: Option<PathBuf> = None;
+                    let mut eject_target: Option<PathBuf> = None;
                     for drive in &drives {
                         let selected = self.current_path == drive.path;
                         let expanded = self.expanded_tree_dirs.contains(&drive.path);
                         let tex_id = self.get_sidebar_icon(&drive.path).map(|t| t.id());
-                        let (clicked, toggle_clicked, hovered, _resp) = sidebar_drive_row(
+                        let (clicked, toggle_clicked, hovered, resp) = sidebar_drive_row(
                             ui,
                             &drive.label,
                             tex_id,
@@ -2488,6 +2526,16 @@ impl FastExplorerApp {
                             any_drag_active,
                             &th,
                         );
+                        resp.context_menu(|ui| {
+                            if ui.button("Open").clicked() {
+                                nav_target = Some(drive.path.clone());
+                                ui.close_menu();
+                            }
+                            if ui.button("Eject").clicked() {
+                                eject_target = Some(drive.path.clone());
+                                ui.close_menu();
+                            }
+                        });
                         if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
                         }
@@ -2521,6 +2569,15 @@ impl FastExplorerApp {
 
                     if let Some(target) = unpin_target {
                         self.toggle_pin_quick_access(target);
+                    }
+                    if let Some(ed) = eject_target {
+                        let tx = self.update_tx.clone();
+                        let ctx_c = ctx.clone();
+                        std::thread::spawn(move || {
+                            eject_drive(&ed);
+                            let _ = tx.send(UpdateEvent::EjectDone);
+                            ctx_c.request_repaint();
+                        });
                     }
                     if let Some(target) = nav_target {
                         self.load_dir(target, true);
@@ -2657,8 +2714,24 @@ impl FastExplorerApp {
                         });
                         ui.separator();
                     }
-                    if let Some(err) = &self.error_msg {
-                        ui.colored_label(Color32::RED, format!("Error: {err}"));
+                    if let Some(err) = self.error_msg.clone() {
+                        if err == "__EMPTY_DRIVE__" {
+                            ui.centered_and_justified(|ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new("💿  Drive kosong — tidak ada disc atau media terpasang")
+                                            .size(14.0)
+                                            .color(th.text_secondary),
+                                    );
+                                    ui.add_space(8.0);
+                                    if ui.button("🔄 Refresh").clicked() {
+                                        self.refresh();
+                                    }
+                                });
+                            });
+                        } else {
+                            ui.colored_label(Color32::RED, format!("Error: {err}"));
+                        }
                         return;
                     }
                     match self.view_mode {
@@ -3157,7 +3230,7 @@ impl FastExplorerApp {
         if let Some(dir) = open_dir {
             self.load_dir(dir, true);
         } else if let Some(file) = open_file {
-            open_with_shell(&file);
+            self.open_file(ui.ctx(), file);
         }
         if let Some(act) = context_action {
             self.apply_context_action(act, ui.ctx());
@@ -3374,7 +3447,7 @@ impl FastExplorerApp {
         if let Some(dir) = open_dir {
             self.load_dir(dir, true);
         } else if let Some(file) = open_file {
-            open_with_shell(&file);
+            self.open_file(ui.ctx(), file);
         }
         if let Some(act) = context_action {
             self.apply_context_action(act, ui.ctx());
@@ -3584,7 +3657,7 @@ impl FastExplorerApp {
         if let Some(dir) = open_dir {
             self.load_dir(dir, true);
         } else if let Some(file) = open_file {
-            open_with_shell(&file);
+            self.open_file(ui.ctx(), file);
         }
         if let Some(act) = context_action {
             self.apply_context_action(act, ui.ctx());
@@ -3598,7 +3671,7 @@ impl FastExplorerApp {
                 if is_dir {
                     self.load_dir(p, true);
                 } else {
-                    open_with_shell(&p);
+                    self.open_file(ctx, p);
                 }
             }
             ContextAction::Preview(p) => {
@@ -3851,7 +3924,7 @@ impl FastExplorerApp {
                             if entry.is_dir {
                                 self.load_dir(entry.path.clone(), true);
                             } else {
-                                open_with_shell(&entry.path);
+                                self.open_file(ctx, entry.path.clone());
                             }
                         }
                         if ui.button("Quick Look").clicked() {
@@ -3985,7 +4058,7 @@ impl FastExplorerApp {
                                 self.load_dir(entry.path.clone(), true);
                                 close = true;
                             } else {
-                                open_with_shell(&entry.path);
+                                self.open_file(ctx, entry.path.clone());
                             }
                         }
                         if ui.button("PowerToys Peek").clicked() {
@@ -4354,15 +4427,20 @@ fn sidebar_tree_folder_row(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     lbl_ui.set_clip_rect(ui.clip_rect().intersect(label_rect));
+    let tree_label_color = if selected {
+        if th.light {
+            Color32::from_rgb(15, 23, 42)
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        th.text_primary
+    };
     lbl_ui.add(
         egui::Label::new(
             RichText::new(label)
                 .size(12.5)
-                .color(if selected {
-                    th.row_selected_text
-                } else {
-                    th.text_primary
-                }),
+                .color(tree_label_color),
         )
         .truncate()
         .selectable(false),
@@ -4442,15 +4520,20 @@ fn sidebar_drive_row(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     lbl_ui.set_clip_rect(ui.clip_rect().intersect(label_rect));
+    let drive_label_color = if selected {
+        if th.light {
+            Color32::from_rgb(15, 23, 42)
+        } else {
+            Color32::WHITE
+        }
+    } else {
+        th.text_primary
+    };
     lbl_ui.add(
         egui::Label::new(
             RichText::new(label)
                 .size(13.0)
-                .color(if selected {
-                    th.row_selected_text
-                } else {
-                    th.text_primary
-                }),
+                .color(drive_label_color),
         )
         .truncate()
         .selectable(false),
@@ -4504,7 +4587,7 @@ fn sidebar_drive_row(
             egui::Align2::LEFT_TOP,
             &info_str,
             egui::FontId::proportional(10.5),
-            Color32::from_rgb(148, 150, 158),
+            th.text_muted,
         );
 
         resp = resp.on_hover_text(format!("{label}\n{info_str} ({pct}% used)"));
@@ -5188,7 +5271,12 @@ fn show_item_context_menu(
     is_builtin_pin: bool,
 ) -> Option<ContextAction> {
     let mut act = None;
-    if ui.button("Open").clicked() {
+    let open_label = if !entry.is_dir && is_disk_image_path(&entry.path) {
+        "Mount & Open"
+    } else {
+        "Open"
+    };
+    if ui.button(open_label).clicked() {
         act = Some(ContextAction::Open(entry.path.clone(), entry.is_dir));
         ui.close_menu();
     }
@@ -6230,6 +6318,7 @@ fn main() -> eframe::Result<()> {
         let _ = std::fs::write(log_path, format!("{info}\n"));
     }));
 
+    disable_system_critical_error_popups();
     cleanup_old_exe_on_startup();
     cleanup_legacy_folder_override();
     if std::env::args().any(|a| a == "--uninstall") {
