@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/peraja/fast-explorer/releases/latest/download/fast-explorer.exe">
-      <img src="https://img.shields.io/badge/Download_Portable_(.exe)-v0.1.3_%E2%80%A2_~6_MB-007AFF?style=for-the-badge&logo=windows&logoColor=white" alt="Download fast-explorer.exe" />
+      <img src="https://img.shields.io/badge/Download_Portable_(.exe)-v0.1.4_%E2%80%A2_~6_MB-007AFF?style=for-the-badge&logo=windows&logoColor=white" alt="Download fast-explorer.exe" />
     </a>
     &nbsp;
     <a href="https://github.com/peraja/fast-explorer/releases/latest">
@@ -56,7 +56,7 @@
 | Fitur | Keterangan |
 | :--- | :--- |
 | **Liquid Glass (Mode Terang & Malam)** | Efek blur frosted berbasis wallpaper desktop tanpa menembus teks jendela di belakangnya. Jendela membulat modern dengan tombol kontrol di kanan atas, serta otomatis mengingat mode Gelap/Terang dan posisi Maximize. |
-| **Tabs & Split View (2 Folder Berdampingan)** | Buka banyak tab folder (`Ctrl+T` / `Ctrl+W`) dan aktifkan **Split View** (`Ctrl+\`) untuk melihat 2 folder berdampingan. Setiap panel memiliki pilihan *View*, zoom, dan riwayat independen, plus mendukung *drag & drop* langsung antar panel. |
+| **Tabs, Split View & Workspace** | Buka banyak tab (`Ctrl+T` / `Ctrl+W`), aktifkan **Split View** (`Ctrl+\`) untuk 2 folder berdampingan + **⚖ Compare** (tandai file `+ Baru`, `↑ Baru`, `≠ Beda`), serta simpan & pulihkan sesi tab atau **Workspace** preset dalam 1 klik. |
 | **Pencarian Instan (`Ctrl+F`)** | Indeks background multithread di RAM yang super cepat untuk ratusan ribu hingga jutaan file. Mendukung pencarian multi-kata di folder aktif + subfolder (`Sub`) atau seluruh drive (`All`). |
 | **Quick Look Preview (`Space`) & Panel Preview** | Tekan `Space` untuk preview instan tanpa aplikasi tambahan: gambar, **scroll PDF multi-halaman**, dan **edit file `.txt` / kode langsung** (`Ctrl+S`), pindah item dengan tombol panah, dan hapus cepat. |
 | **Super Ringan (~6 MB) + Auto-Refresh** | Satu file portable berbasis **Rust** tanpa dependency. Folder otomatis ter-refresh ketika file diubah dari aplikasi luar (Word, editor, dll.) tanpa perlu menekan `F5`. |
