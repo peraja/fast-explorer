@@ -132,15 +132,20 @@ pub fn get_drives() -> Vec<SidebarPlace> {
                 _ => "Local Disk",
             };
             let mut vol_name = [0u16; MAX_PATH as usize];
-            let ok = unsafe {
-                GetVolumeInformationW(
-                    PCWSTR(wide_root.as_ptr()),
-                    Some(&mut vol_name),
-                    None,
-                    None,
-                    None,
-                    None,
-                )
+            // Skip slow/blocking volume & space calls on Network Drives (type 4)
+            let ok = if drive_type == 4 {
+                Err(windows::core::Error::from_win32())
+            } else {
+                unsafe {
+                    GetVolumeInformationW(
+                        PCWSTR(wide_root.as_ptr()),
+                        Some(&mut vol_name),
+                        None,
+                        None,
+                        None,
+                        None,
+                    )
+                }
             };
             let label = if ok.is_ok() {
                 let len = vol_name.iter().position(|&c| c == 0).unwrap_or(0);
@@ -154,14 +159,16 @@ pub fn get_drives() -> Vec<SidebarPlace> {
                 format!("DVD/CD Drive ({letter}:)")
             } else if drive_type == 2 {
                 format!("Removable Drive ({letter}:)")
+            } else if drive_type == 4 {
+                format!("Network Drive ({letter}:)")
             } else {
                 format!("Drive ({letter}:)")
             };
             let mut free_avail = 0u64;
             let mut total_bytes = 0u64;
             let mut total_free = 0u64;
-            // Skip disk space query on empty optical/removable media so no OS error is raised
-            if ok.is_ok() || drive_type == 3 {
+            // Skip disk space query on empty optical/removable media or network drives so UI never stalls
+            if (ok.is_ok() && drive_type != 4) || drive_type == 3 {
                 let _ = unsafe {
                     GetDiskFreeSpaceExW(
                         PCWSTR(wide_root.as_ptr()),
@@ -1307,7 +1314,8 @@ pub fn spawn_dir_watcher(
                         }
                     }
                     current_dir = Some(new_dir.clone());
-                    if new_dir.is_dir() {
+                    let is_unc = new_dir.to_string_lossy().starts_with("\\\\");
+                    if !is_unc && new_dir.is_dir() {
                         let wide = to_wide(new_dir.as_os_str());
                         if let Ok(h) =
                             unsafe { FindFirstChangeNotificationW(PCWSTR(wide.as_ptr()), false, flags) }
@@ -1338,7 +1346,8 @@ pub fn spawn_dir_watcher(
                 match watch_rx.recv() {
                     Ok(new_dir) => {
                         current_dir = Some(new_dir.clone());
-                        if new_dir.is_dir() {
+                        let is_unc = new_dir.to_string_lossy().starts_with("\\\\");
+                        if !is_unc && new_dir.is_dir() {
                             let wide = to_wide(new_dir.as_os_str());
                             if let Ok(h) = unsafe {
                                 FindFirstChangeNotificationW(PCWSTR(wide.as_ptr()), false, flags)

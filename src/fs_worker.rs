@@ -166,6 +166,10 @@ pub fn spawn_dir_worker(
                 Err(e) => {
                     error = Some(match e.raw_os_error() {
                         Some(21) | Some(1117) => "__EMPTY_DRIVE__".to_string(),
+                        Some(53) | Some(55) | Some(59) | Some(64) | Some(67) | Some(1203)
+                        | Some(1222) | Some(1231) | Some(1236) | Some(1326) => {
+                            "__NET_OFFLINE__".to_string()
+                        }
                         Some(5) => "Akses ditolak untuk folder ini (Access denied).".to_string(),
                         _ => e.to_string(),
                     });

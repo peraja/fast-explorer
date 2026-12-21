@@ -45,6 +45,36 @@ enum UpdateEvent {
     InstallDone(Result<(), String>),
     MountDone(Result<PathBuf, String>, PathBuf),
     EjectDone,
+    DrivesUpdated(Vec<SidebarPlace>),
+    FileOpDone {
+        op_name: String,
+        ok: bool,
+        clear_cut_paths: Vec<PathBuf>,
+        deleted_paths: Vec<PathBuf>,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompareDiff {
+    OnlyHere,
+    Newer,
+    DiffSize,
+}
+
+#[derive(Clone)]
+struct WorkspacePreset {
+    name: String,
+    tabs: Vec<PathBuf>,
+    active_tab: usize,
+    split_enabled: bool,
+    split_path: Option<PathBuf>,
+}
+
+struct SavedSession {
+    tabs: Vec<PathBuf>,
+    active_tab: usize,
+    split_enabled: bool,
+    split_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy)]
@@ -274,6 +304,15 @@ struct FastExplorerApp {
     split_enabled: bool,
     active_pane: usize,
     split_pane: PaneSnapshot,
+    compare_enabled: bool,
+    compare_pane_id: usize,
+    compare_maps: [HashMap<String, CompareDiff>; 2],
+    compare_diff_count: usize,
+    workspaces: Vec<WorkspacePreset>,
+    workspace_name_buf: String,
+    has_cli_target: bool,
+    active_file_ops: usize,
+    active_op_label: String,
 
     sort_col: SortCol,
     sort_dir: SortDir,
@@ -382,6 +421,7 @@ impl FastExplorerApp {
         cc: &eframe::CreationContext<'_>,
         initial_path: PathBuf,
         initial_select: Option<PathBuf>,
+        has_cli_target: bool,
         settings: AppSettings,
     ) -> Self {
         Self::apply_fluent_dark_theme(&cc.egui_ctx);
@@ -442,10 +482,16 @@ impl FastExplorerApp {
             std::thread::spawn(sync_win_e_copy_if_enabled);
         }
         let folder_prefs = load_folder_prefs();
+        let workspaces = load_workspaces();
+        let restored_session = if !has_cli_target {
+            load_saved_session()
+        } else {
+            None
+        };
 
         let pinned_places = get_known_folders();
         let custom_pins = load_custom_pins();
-        let drives = get_drives();
+        let drives = Vec::new();
 
         let mut app = Self {
             current_path: initial_path.clone(),
@@ -481,6 +527,15 @@ impl FastExplorerApp {
             split_enabled: false,
             active_pane: 0,
             split_pane: PaneSnapshot::empty(initial_path.clone()),
+            compare_enabled: false,
+            compare_pane_id: 0,
+            compare_maps: [HashMap::new(), HashMap::new()],
+            compare_diff_count: 0,
+            workspaces,
+            workspace_name_buf: String::new(),
+            has_cli_target,
+            active_file_ops: 0,
+            active_op_label: String::new(),
 
             sort_col: SortCol::Name,
             sort_dir: SortDir::Asc,
@@ -594,8 +649,189 @@ impl FastExplorerApp {
         }
 
         app.sync_visuals(&cc.egui_ctx);
-        app.load_dir(initial_path, false);
+        app.spawn_drives_refresh(&cc.egui_ctx);
+        if let Some(sess) = restored_session {
+            app.apply_saved_session(sess);
+        } else {
+            app.load_dir(initial_path, false);
+        }
         app
+    }
+
+    fn spawn_drives_refresh(&self, ctx: &egui::Context) {
+        let tx = self.update_tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let drives = get_drives();
+            let _ = tx.send(UpdateEvent::DrivesUpdated(drives));
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn apply_saved_session(&mut self, sess: SavedSession) {
+        if sess.tabs.is_empty() {
+            let p = self.current_path.clone();
+            self.load_dir(p, false);
+            return;
+        }
+        self.split_enabled = false;
+        self.active_pane = 0;
+        self.compare_enabled = false;
+
+        let active_idx = sess.active_tab.min(sess.tabs.len() - 1);
+        let panes: Vec<PaneSnapshot> = sess
+            .tabs
+            .iter()
+            .map(|p| PaneSnapshot::empty(p.clone()))
+            .collect();
+        self.tabs = panes;
+        self.active_tab = active_idx;
+
+        let active_path = self.tabs[active_idx].current_path.clone();
+        self.current_path = active_path.clone();
+        self.address_input = active_path.display().to_string();
+        self.history = vec![active_path.clone()];
+        self.history_idx = 0;
+
+        for idx in 0..self.tabs.len() {
+            if idx != active_idx {
+                let tp = self.tabs[idx].current_path.clone();
+                self.swap_tab_pane(idx);
+                self.load_dir(tp, false);
+                self.swap_tab_pane(idx);
+            }
+        }
+        self.load_dir(active_path, false);
+
+        if sess.split_enabled {
+            if let Some(sp) = sess.split_path {
+                self.split_pane = PaneSnapshot::empty(sp.clone());
+                self.split_enabled = true;
+                self.active_pane = 0;
+                self.swap_split_pane();
+                self.load_dir(sp, false);
+                self.swap_split_pane();
+            }
+        }
+    }
+
+    fn current_session_snapshot(&self) -> SavedSession {
+        let mut tab_paths = Vec::with_capacity(self.tabs.len());
+        let left_path = if self.split_enabled && self.active_pane == 1 {
+            &self.split_pane.current_path
+        } else {
+            &self.current_path
+        };
+        for i in 0..self.tabs.len() {
+            if i == self.active_tab {
+                tab_paths.push(left_path.clone());
+            } else {
+                tab_paths.push(self.tabs[i].current_path.clone());
+            }
+        }
+        let split_path = if self.split_enabled {
+            Some(if self.active_pane == 1 {
+                self.current_path.clone()
+            } else {
+                self.split_pane.current_path.clone()
+            })
+        } else {
+            None
+        };
+        SavedSession {
+            tabs: tab_paths,
+            active_tab: self.active_tab,
+            split_enabled: self.split_enabled,
+            split_path,
+        }
+    }
+
+    fn save_session_now(&self) {
+        if !self.has_cli_target {
+            save_session(&self.current_session_snapshot());
+        }
+    }
+
+    fn save_workspace_preset(&mut self, name: String) {
+        let trimmed = name.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        let sess = self.current_session_snapshot();
+        self.workspaces.retain(|w| !w.name.eq_ignore_ascii_case(&trimmed));
+        self.workspaces.push(WorkspacePreset {
+            name: trimmed,
+            tabs: sess.tabs,
+            active_tab: sess.active_tab,
+            split_enabled: sess.split_enabled,
+            split_path: sess.split_path,
+        });
+        save_workspaces(&self.workspaces);
+    }
+
+    fn recompute_compare_maps(&mut self) {
+        self.compare_maps = [HashMap::new(), HashMap::new()];
+        self.compare_diff_count = 0;
+        if !self.split_enabled || !self.compare_enabled {
+            return;
+        }
+        let (left_entries, right_entries) = if self.active_pane == 0 {
+            (&self.all_entries, &self.split_pane.all_entries)
+        } else {
+            (&self.split_pane.all_entries, &self.all_entries)
+        };
+        let mut left_by_name: HashMap<String, (bool, u64, i64)> = HashMap::new();
+        for e in left_entries {
+            left_by_name.insert(e.name_lower.clone(), (e.is_dir, e.size, e.modified_secs));
+        }
+        let mut right_by_name: HashMap<String, (bool, u64, i64)> = HashMap::new();
+        for e in right_entries {
+            right_by_name.insert(e.name_lower.clone(), (e.is_dir, e.size, e.modified_secs));
+        }
+
+        let mut diffs = 0usize;
+        for e in left_entries {
+            match right_by_name.get(&e.name_lower) {
+                None => {
+                    self.compare_maps[0].insert(e.name_lower.clone(), CompareDiff::OnlyHere);
+                    diffs += 1;
+                }
+                Some(&(r_dir, r_size, r_mod)) => {
+                    if e.is_dir != r_dir {
+                        self.compare_maps[0].insert(e.name_lower.clone(), CompareDiff::DiffSize);
+                        diffs += 1;
+                    } else if !e.is_dir {
+                        if e.modified_secs > r_mod + 1 {
+                            self.compare_maps[0].insert(e.name_lower.clone(), CompareDiff::Newer);
+                            diffs += 1;
+                        } else if e.size != r_size {
+                            self.compare_maps[0].insert(e.name_lower.clone(), CompareDiff::DiffSize);
+                            diffs += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for e in right_entries {
+            match left_by_name.get(&e.name_lower) {
+                None => {
+                    self.compare_maps[1].insert(e.name_lower.clone(), CompareDiff::OnlyHere);
+                    diffs += 1;
+                }
+                Some(&(l_dir, l_size, l_mod)) => {
+                    if e.is_dir != l_dir {
+                        self.compare_maps[1].insert(e.name_lower.clone(), CompareDiff::DiffSize);
+                    } else if !e.is_dir {
+                        if e.modified_secs > l_mod + 1 {
+                            self.compare_maps[1].insert(e.name_lower.clone(), CompareDiff::Newer);
+                        } else if e.size != l_size {
+                            self.compare_maps[1].insert(e.name_lower.clone(), CompareDiff::DiffSize);
+                        }
+                    }
+                }
+            }
+        }
+        self.compare_diff_count = diffs;
     }
 
     fn save_current_app_settings(&self) {
@@ -707,6 +943,7 @@ impl FastExplorerApp {
             seq: self.dir_seq,
             path,
         });
+        self.save_session_now();
     }
 
     fn silent_refresh(&mut self) {
@@ -864,6 +1101,8 @@ impl FastExplorerApp {
         self.active_tab = idx;
         self.swap_tab_pane(self.active_tab);
         let _ = self.watch_tx.send(self.current_path.clone());
+        self.recompute_compare_maps();
+        self.save_session_now();
     }
 
     fn open_new_tab(&mut self, path: PathBuf) {
@@ -885,6 +1124,7 @@ impl FastExplorerApp {
         if idx < self.active_tab {
             self.active_tab -= 1;
         }
+        self.save_session_now();
     }
 
     fn toggle_split(&mut self) {
@@ -894,6 +1134,9 @@ impl FastExplorerApp {
             }
             self.split_enabled = false;
             self.active_pane = 0;
+            self.compare_enabled = false;
+            self.recompute_compare_maps();
+            self.save_session_now();
         } else {
             let path = self.current_path.clone();
             self.split_pane = PaneSnapshot::empty(path.clone());
@@ -902,6 +1145,8 @@ impl FastExplorerApp {
             self.swap_split_pane();
             self.load_dir(path, false);
             self.swap_split_pane();
+            self.recompute_compare_maps();
+            self.save_session_now();
         }
     }
 
@@ -958,13 +1203,49 @@ impl FastExplorerApp {
     }
 
     fn refresh(&mut self) {
-        self.drives = get_drives();
         let p = self.current_path.clone();
         self.folder_size_cache.remove(&p);
         if self.last_folder_size_req.as_ref() == Some(&p) {
             self.last_folder_size_req = None;
         }
         self.load_dir(p, false);
+    }
+
+    fn start_file_transfer(
+        &mut self,
+        ctx: &egui::Context,
+        srcs: Vec<PathBuf>,
+        dst_dir: PathBuf,
+        is_copy: bool,
+        clear_cut_on_ok: bool,
+    ) {
+        if srcs.is_empty() {
+            return;
+        }
+        let op_name = if is_copy {
+            format!("Menyalin {} item...", srcs.len())
+        } else {
+            format!("Memindahkan {} item...", srcs.len())
+        };
+        self.active_file_ops += 1;
+        self.active_op_label = op_name.clone();
+        let tx = self.update_tx.clone();
+        let ctx_c = ctx.clone();
+        let clear_cut_paths = if clear_cut_on_ok {
+            srcs.clone()
+        } else {
+            Vec::new()
+        };
+        std::thread::spawn(move || {
+            let ok = transfer_items_with_shell(&srcs, &dst_dir, is_copy);
+            let _ = tx.send(UpdateEvent::FileOpDone {
+                op_name,
+                ok,
+                clear_cut_paths,
+                deleted_paths: Vec::new(),
+            });
+            ctx_c.request_repaint();
+        });
     }
 
     fn is_searching(&self) -> bool {
@@ -1101,6 +1382,7 @@ impl FastExplorerApp {
                     self.select_single(target_file);
                     self.scroll_to_selected = true;
                 }
+                self.recompute_compare_maps();
             } else if self.split_enabled && resp.seq == self.split_pane.dir_seq {
                 self.swap_split_pane();
                 self.loading = false;
@@ -1112,6 +1394,23 @@ impl FastExplorerApp {
                     self.rebuild_display_rows();
                 }
                 self.swap_split_pane();
+                self.recompute_compare_maps();
+            } else {
+                for tab_idx in 0..self.tabs.len() {
+                    if tab_idx != self.active_tab && self.tabs[tab_idx].dir_seq == resp.seq {
+                        self.swap_tab_pane(tab_idx);
+                        self.loading = false;
+                        self.error_msg = resp.error;
+                        self.all_entries = resp.entries;
+                        sort_entries(&mut self.all_entries, self.sort_col, self.sort_dir);
+                        if !self.is_searching() {
+                            self.rebuild_filtered_indices();
+                            self.rebuild_display_rows();
+                        }
+                        self.swap_tab_pane(tab_idx);
+                        break;
+                    }
+                }
             }
         }
 
@@ -1213,7 +1512,7 @@ impl FastExplorerApp {
                     }
                 }
                 UpdateEvent::MountDone(res, orig_path) => {
-                    self.drives = get_drives();
+                    self.spawn_drives_refresh(ctx);
                     match res {
                         Ok(drive_root) => {
                             self.update_status = None;
@@ -1226,9 +1525,71 @@ impl FastExplorerApp {
                     }
                 }
                 UpdateEvent::EjectDone => {
-                    self.drives = get_drives();
+                    self.spawn_drives_refresh(ctx);
                     let p = self.current_path.clone();
                     self.load_dir(p, false);
+                }
+                UpdateEvent::DrivesUpdated(drives) => {
+                    self.drives = drives;
+                }
+                UpdateEvent::FileOpDone {
+                    op_name: _,
+                    ok,
+                    clear_cut_paths,
+                    deleted_paths,
+                } => {
+                    self.active_file_ops = self.active_file_ops.saturating_sub(1);
+                    if self.active_file_ops == 0 {
+                        self.active_op_label.clear();
+                    }
+                    if ok {
+                        if !clear_cut_paths.is_empty() {
+                            let cleared: HashSet<PathBuf> = clear_cut_paths.into_iter().collect();
+                            self.clipboard_paths.retain(|p| !cleared.contains(p));
+                            if self.clipboard_paths.is_empty() {
+                                self.clipboard_cut = false;
+                            }
+                        }
+                        if !deleted_paths.is_empty() {
+                            let cur_pos = self.selected_path.as_ref().and_then(|sel| {
+                                let entries = self.active_entries();
+                                self.filtered_indices.iter().position(|&idx| {
+                                    entries.get(idx).map(|e| &e.path == sel).unwrap_or(false)
+                                })
+                            });
+                            let deleted_set: HashSet<PathBuf> = deleted_paths.into_iter().collect();
+                            self.all_entries.retain(|e| !deleted_set.contains(&e.path));
+                            self.search_results.retain(|e| !deleted_set.contains(&e.path));
+                            self.clipboard_paths.retain(|p| !deleted_set.contains(p));
+                            if self.clipboard_paths.is_empty() {
+                                self.clipboard_cut = false;
+                            }
+                            self.selected_paths.retain(|p| !deleted_set.contains(p));
+                            self.rebuild_filtered_indices();
+                            self.rebuild_display_rows();
+
+                            let entries = self.active_entries();
+                            if entries.is_empty() {
+                                self.selected_path = None;
+                                self.selection_anchor = None;
+                                self.show_quick_look = false;
+                            } else if let Some(pos) = cur_pos {
+                                let next_idx = pos.min(entries.len() - 1);
+                                let next_p = entries[next_idx].path.clone();
+                                self.select_single(next_p);
+                            } else {
+                                let next_p = entries[0].path.clone();
+                                self.select_single(next_p);
+                            }
+                        }
+                        self.silent_refresh();
+                        if self.split_enabled {
+                            self.swap_split_pane();
+                            self.silent_refresh();
+                            self.swap_split_pane();
+                        }
+                        self.recompute_compare_maps();
+                    }
                 }
             }
         }
@@ -1676,7 +2037,7 @@ impl FastExplorerApp {
         }
     }
 
-    fn paste_clipboard(&mut self) {
+    fn paste_clipboard(&mut self, ctx: &egui::Context) {
         let (paths, is_cut) = if let Some((sys_paths, sys_cut)) = get_clipboard_files() {
             (sys_paths, sys_cut)
         } else if !self.clipboard_paths.is_empty() {
@@ -1685,16 +2046,11 @@ impl FastExplorerApp {
             return;
         };
 
-        if transfer_items_with_shell(&paths, &self.current_path, !is_cut) {
-            if is_cut {
-                self.clipboard_paths.clear();
-                self.clipboard_cut = false;
-            }
-            self.refresh();
-        }
+        let dst = self.current_path.clone();
+        self.start_file_transfer(ctx, paths, dst, !is_cut, is_cut);
     }
 
-    fn delete_selected_and_advance(&mut self, permanent: bool) {
+    fn delete_selected_and_advance(&mut self, ctx: &egui::Context, permanent: bool) {
         let targets: Vec<PathBuf> = if !self.selected_paths.is_empty() && !self.show_quick_look {
             self.selected_paths.iter().cloned().collect()
         } else if let Some(sel) = self.selected_path.clone() {
@@ -1703,46 +2059,29 @@ impl FastExplorerApp {
             return;
         };
 
-        let cur_pos = self.selected_path.as_ref().and_then(|sel| {
-            let entries = self.active_entries();
-            self.filtered_indices
-                .iter()
-                .position(|&idx| entries.get(idx).map(|e| &e.path == sel).unwrap_or(false))
-        });
-
-        let ok = if permanent {
-            permanently_delete_many(&targets)
+        let op_name = if permanent {
+            format!("Menghapus permanen {} item...", targets.len())
         } else {
-            move_many_to_recycle_bin(&targets)
+            format!("Memindahkan {} item ke Recycle Bin...", targets.len())
         };
-        if !ok {
-            return;
-        }
-
-        let deleted_set: HashSet<PathBuf> = targets.into_iter().collect();
-        self.all_entries.retain(|e| !deleted_set.contains(&e.path));
-        self.search_results.retain(|e| !deleted_set.contains(&e.path));
-        self.clipboard_paths.retain(|p| !deleted_set.contains(p));
-        if self.clipboard_paths.is_empty() {
-            self.clipboard_cut = false;
-        }
-        self.selected_paths.clear();
-        self.rebuild_filtered_indices();
-        self.rebuild_display_rows();
-
-        let entries = self.active_entries();
-        if entries.is_empty() {
-            self.selected_path = None;
-            self.selection_anchor = None;
-            self.show_quick_look = false;
-        } else if let Some(pos) = cur_pos {
-            let next_idx = pos.min(entries.len() - 1);
-            let next_p = entries[next_idx].path.clone();
-            self.select_single(next_p);
-        } else {
-            let next_p = entries[0].path.clone();
-            self.select_single(next_p);
-        }
+        self.active_file_ops += 1;
+        self.active_op_label = op_name.clone();
+        let tx = self.update_tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            let ok = if permanent {
+                permanently_delete_many(&targets)
+            } else {
+                move_many_to_recycle_bin(&targets)
+            };
+            let _ = tx.send(UpdateEvent::FileOpDone {
+                op_name,
+                ok,
+                clear_cut_paths: Vec::new(),
+                deleted_paths: if ok { targets } else { Vec::new() },
+            });
+            ctx_c.request_repaint();
+        });
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -1893,7 +2232,7 @@ impl FastExplorerApp {
             && input.focused
             && !ctx.wants_keyboard_input()
         {
-            self.paste_clipboard();
+            self.paste_clipboard(ctx);
         }
         if input.modifiers.alt && input.key_pressed(Key::Enter) && self.renaming_path.is_none() {
             if let Some(sel) = &self.selected_path {
@@ -1913,9 +2252,9 @@ impl FastExplorerApp {
         }
         if input.focused && self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
             if shift_del_edge {
-                self.delete_selected_and_advance(true);
+                self.delete_selected_and_advance(ctx, true);
             } else if !shift_down && input.key_pressed(Key::Delete) {
-                self.delete_selected_and_advance(false);
+                self.delete_selected_and_advance(ctx, false);
             }
         }
         if input.key_pressed(Key::Backspace)
@@ -2124,6 +2463,80 @@ impl FastExplorerApp {
                     {
                         add_tab = true;
                     }
+                    ui.add_space(4.0);
+                    let mut load_ws_idx: Option<usize> = None;
+                    let mut del_ws_idx: Option<usize> = None;
+                    let mut save_ws_name: Option<String> = None;
+                    ui.menu_button(
+                        RichText::new("Workspace")
+                            .size(11.5)
+                            .color(th.text_secondary),
+                        |ui| {
+                            ui.label(
+                                RichText::new("Simpan Tab & Split Saat Ini")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(th.text_primary),
+                            );
+                            ui.horizontal(|ui| {
+                                let te = ui.add_sized(
+                                    [120.0, 22.0],
+                                    egui::TextEdit::singleline(&mut self.workspace_name_buf)
+                                        .hint_text("Nama workspace..."),
+                                );
+                                let enter = te.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                                if (ui.button("Simpan").clicked() || enter)
+                                    && !self.workspace_name_buf.trim().is_empty()
+                                {
+                                    save_ws_name =
+                                        Some(self.workspace_name_buf.trim().to_string());
+                                    self.workspace_name_buf.clear();
+                                    ui.close_menu();
+                                }
+                            });
+                            if !self.workspaces.is_empty() {
+                                ui.separator();
+                                for (wi, ws) in self.workspaces.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let split_tag = if ws.split_enabled { " ◫" } else { "" };
+                                        let lbl = format!(
+                                            "{} ({} tab{})",
+                                            ws.name,
+                                            ws.tabs.len(),
+                                            split_tag
+                                        );
+                                        if ui.button(lbl).clicked() {
+                                            load_ws_idx = Some(wi);
+                                            ui.close_menu();
+                                        }
+                                        if ui.small_button("×").on_hover_text("Hapus workspace").clicked() {
+                                            del_ws_idx = Some(wi);
+                                        }
+                                    });
+                                }
+                            }
+                        },
+                    );
+                    if let Some(name) = save_ws_name {
+                        self.save_workspace_preset(name);
+                    }
+                    if let Some(wi) = load_ws_idx {
+                        if let Some(ws) = self.workspaces.get(wi).cloned() {
+                            self.apply_saved_session(SavedSession {
+                                tabs: ws.tabs,
+                                active_tab: ws.active_tab,
+                                split_enabled: ws.split_enabled,
+                                split_path: ws.split_path,
+                            });
+                        }
+                    }
+                    if let Some(wi) = del_ws_idx {
+                        if wi < self.workspaces.len() {
+                            self.workspaces.remove(wi);
+                            save_workspaces(&self.workspaces);
+                        }
+                    }
                     if let Some(i) = switch_idx {
                         self.switch_to_tab(i);
                     }
@@ -2195,11 +2608,13 @@ impl FastExplorerApp {
                         self.navigate_up();
                     }
                     if ui.button("🔄").on_hover_text("Refresh (F5)").clicked() {
+                        self.spawn_drives_refresh(ctx);
                         self.refresh();
                     }
 
                     // Address bar
-                    let avail = (ui.available_width() - 665.0).max(100.0);
+                    let extra_w = if self.split_enabled { 750.0 } else { 665.0 };
+                    let avail = (ui.available_width() - extra_w).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
                         egui::TextEdit::singleline(&mut self.address_input)
@@ -2210,11 +2625,14 @@ impl FastExplorerApp {
                         self.focus_address = false;
                     }
                     if addr_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        let p = PathBuf::from(self.address_input.trim());
-                        if p.is_dir() {
-                            self.load_dir(p, true);
-                        } else if p.is_file() {
-                            self.open_file(ctx, p);
+                        let raw = self.address_input.trim().to_string();
+                        if !raw.is_empty() {
+                            let p = PathBuf::from(&raw);
+                            if raw.starts_with("\\\\") || !p.is_file() {
+                                self.load_dir(p, true);
+                            } else {
+                                self.open_file(ctx, p);
+                            }
                         }
                     }
 
@@ -2364,6 +2782,16 @@ impl FastExplorerApp {
                         .clicked()
                     {
                         self.toggle_split();
+                    }
+                    if self.split_enabled {
+                        if ui
+                            .selectable_label(self.compare_enabled, "⚖ Compare")
+                            .on_hover_text("Bandingkan perbedaan file antara folder kiri dan kanan")
+                            .clicked()
+                        {
+                            self.compare_enabled = !self.compare_enabled;
+                            self.recompute_compare_maps();
+                        }
                     }
                     if ui
                         .selectable_label(self.show_preview_pane, "👁 Preview")
@@ -2662,6 +3090,7 @@ impl FastExplorerApp {
             Stroke::new(1.0_f32, th.card_stroke)
         };
         ui.push_id(pane_id, |ui| {
+            self.compare_pane_id = pane_id;
             egui::Frame::none()
                 .fill(th.card_fill)
                 .rounding(Rounding::same(12.0))
@@ -2689,6 +3118,17 @@ impl FastExplorerApp {
                                         th.text_secondary
                                     }),
                             );
+                            if self.compare_enabled {
+                                let (badge_txt, badge_col) = if self.compare_diff_count == 0 {
+                                    ("✓ Identik".to_string(), Color32::from_rgb(40, 175, 95))
+                                } else {
+                                    (
+                                        format!("⚖ {} beda", self.compare_diff_count),
+                                        Color32::from_rgb(235, 130, 30),
+                                    )
+                                };
+                                ui.label(RichText::new(badge_txt).size(11.0).strong().color(badge_col));
+                            }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let vlabel = match self.view_mode {
                                     ViewMode::Details => "Details",
@@ -2725,6 +3165,20 @@ impl FastExplorerApp {
                                     );
                                     ui.add_space(8.0);
                                     if ui.button("🔄 Refresh").clicked() {
+                                        self.refresh();
+                                    }
+                                });
+                            });
+                        } else if err == "__NET_OFFLINE__" {
+                            ui.centered_and_justified(|ui| {
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new("🌐  Network share sedang offline atau tidak dapat dijangkau")
+                                            .size(14.0)
+                                            .color(th.text_secondary),
+                                    );
+                                    ui.add_space(8.0);
+                                    if ui.button("🔄 Coba Lagi").clicked() {
                                         self.refresh();
                                     }
                                 });
@@ -3138,14 +3592,37 @@ impl FastExplorerApp {
                             }
                         }
                     } else {
+                        let cmp_tag = if self.split_enabled && self.compare_enabled {
+                            self.compare_maps[self.compare_pane_id.min(1)]
+                                .get(&entry.name_lower)
+                                .copied()
+                        } else {
+                            None
+                        };
+                        let badge_w = if cmp_tag.is_some() { 54.0 } else { 0.0 };
                         draw_cell_text(
                             &mut child_ui,
                             &entry.name,
-                            name_text_w,
+                            (name_text_w - badge_w).max(32.0),
                             row_height,
                             primary_color,
                             egui::Align::LEFT,
                         );
+                        if let Some(diff) = cmp_tag {
+                            let (tag, col) = match diff {
+                                CompareDiff::OnlyHere => ("+ Baru", Color32::from_rgb(34, 175, 92)),
+                                CompareDiff::Newer => ("↑ Baru", Color32::from_rgb(29, 112, 236)),
+                                CompareDiff::DiffSize => ("≠ Beda", Color32::from_rgb(235, 130, 30)),
+                            };
+                            draw_cell_text(
+                                &mut child_ui,
+                                tag,
+                                badge_w,
+                                row_height,
+                                col,
+                                egui::Align::RIGHT,
+                            );
+                        }
                     }
 
                     child_ui.add_space(divider_w);
@@ -3757,7 +4234,7 @@ impl FastExplorerApp {
                 self.clipboard_cut = false;
             }
             ContextAction::Paste => {
-                self.paste_clipboard();
+                self.paste_clipboard(ctx);
             }
             ContextAction::OpenInExplorer(p) => {
                 open_in_windows_explorer(&p);
@@ -3771,11 +4248,10 @@ impl FastExplorerApp {
                 self.focus_rename = true;
             }
             ContextAction::Delete(p) => {
-                if self.selected_path.as_ref() == Some(&p) {
-                    self.delete_selected_and_advance(ctx.input(|i| i.modifiers.shift));
-                } else if move_many_to_recycle_bin(&[p]) {
-                    self.refresh();
+                if !self.selected_paths.contains(&p) {
+                    self.select_single(p);
                 }
+                self.delete_selected_and_advance(ctx, ctx.input(|i| i.modifiers.shift));
             }
             ContextAction::Properties(p) => {
                 show_properties_dialog(&p);
@@ -4153,7 +4629,7 @@ impl FastExplorerApp {
         if close {
             self.show_quick_look = false;
         } else if do_delete {
-            self.delete_selected_and_advance(ctx.input(|i| i.modifiers.shift));
+            self.delete_selected_and_advance(ctx, ctx.input(|i| i.modifiers.shift));
         } else if step != 0 {
             self.step_selection(step, false);
         }
@@ -4218,6 +4694,15 @@ impl FastExplorerApp {
                         ui.separator();
                         ui.spinner();
                         ui.label(RichText::new("Loading...").size(12.0));
+                    }
+                    if self.active_file_ops > 0 {
+                        ui.separator();
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(&self.active_op_label)
+                                .size(12.0)
+                                .color(Color32::from_rgb(29, 112, 236)),
+                        );
                     }
                     if let Some((msg, at)) = &self.update_status {
                         if at.elapsed() < Duration::from_secs(5) {
@@ -5450,6 +5935,9 @@ impl eframe::App for FastExplorerApp {
         }
         if settings_dirty || close_req {
             self.save_current_app_settings();
+            if close_req {
+                self.save_session_now();
+            }
         }
         self.drop_target_dir = None;
         let is_focused = ctx.input(|i| i.focused);
@@ -5744,8 +6232,8 @@ impl FastExplorerApp {
                     true
                 })
                 .collect();
-            if !paths.is_empty() && transfer_items_with_shell(&paths, &dst_dir, !is_move) {
-                self.refresh();
+            if !paths.is_empty() {
+                self.start_file_transfer(ctx, paths, dst_dir, !is_move, false);
             }
         }
 
@@ -5798,9 +6286,7 @@ impl FastExplorerApp {
             let is_copy = ctx.input(|i| i.modifiers.ctrl);
             if ctx.input(|i| i.pointer.any_released()) {
                 if let Some(dst) = self.drop_target_dir.clone() {
-                    if transfer_items_with_shell(&srcs, &dst, is_copy) {
-                        self.refresh();
-                    }
+                    self.start_file_transfer(ctx, srcs, dst, is_copy, false);
                 }
                 self.dragging_paths.clear();
             } else if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
@@ -5984,7 +6470,7 @@ impl FastExplorerApp {
                         ui.set_min_width(196.0);
                         ui.spacing_mut().item_spacing.y = 2.0;
                         if can_paste && clean_menu_item(ui, "Paste (Ctrl+V)", menu_text, hover_bg) {
-                            self.paste_clipboard();
+                            self.paste_clipboard(ctx);
                             close = true;
                         }
                         if clean_menu_item(ui, "New folder (Ctrl+Shift+N)", menu_text, hover_bg) {
@@ -6150,6 +6636,147 @@ fn save_app_settings(cfg: &AppSettings) {
     let _ = std::fs::write(path, body);
 }
 
+fn session_file_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("FastExplorer").join("session.txt"))
+}
+
+fn save_session(sess: &SavedSession) {
+    let Some(path) = session_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = format!(
+        "active={}\nsplit={}\nsplit_path={}\n",
+        sess.active_tab,
+        sess.split_enabled,
+        sess.split_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    );
+    for t in &sess.tabs {
+        out.push_str(&format!("tab={}\n", t.display()));
+    }
+    let _ = std::fs::write(path, out);
+}
+
+fn load_saved_session() -> Option<SavedSession> {
+    let path = session_file_path()?;
+    let content = std::fs::read_to_string(path).ok()?;
+    let mut active_tab = 0usize;
+    let mut split_enabled = false;
+    let mut split_path = None;
+    let mut tabs = Vec::new();
+    for line in content.lines() {
+        if let Some((k, v)) = line.split_once('=') {
+            let val = v.trim();
+            match k.trim() {
+                "active" => active_tab = val.parse().unwrap_or(0),
+                "split" => split_enabled = val == "true",
+                "split_path" => {
+                    if !val.is_empty() {
+                        split_path = Some(PathBuf::from(val));
+                    }
+                }
+                "tab" => {
+                    if !val.is_empty() {
+                        tabs.push(PathBuf::from(val));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if tabs.is_empty() {
+        return None;
+    }
+    let active_tab = active_tab.min(tabs.len() - 1);
+    Some(SavedSession {
+        tabs,
+        active_tab,
+        split_enabled,
+        split_path,
+    })
+}
+
+fn workspaces_file_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(|d| PathBuf::from(d).join("FastExplorer").join("workspaces.txt"))
+}
+
+fn load_workspaces() -> Vec<WorkspacePreset> {
+    let mut out = Vec::new();
+    let Some(path) = workspaces_file_path() else {
+        return out;
+    };
+    let Ok(content) = std::fs::read_to_string(path) else {
+        return out;
+    };
+    for line in content.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 5 {
+            continue;
+        }
+        let name = parts[0].trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let active_tab = parts[1].parse().unwrap_or(0);
+        let split_enabled = parts[2] == "true";
+        let split_path = if parts[3].is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(parts[3]))
+        };
+        let tabs: Vec<PathBuf> = parts[4..]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect();
+        if !tabs.is_empty() {
+            out.push(WorkspacePreset {
+                name,
+                tabs,
+                active_tab,
+                split_enabled,
+                split_path,
+            });
+        }
+    }
+    out
+}
+
+fn save_workspaces(list: &[WorkspacePreset]) {
+    let Some(path) = workspaces_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut out = String::new();
+    for w in list {
+        let clean_name = w.name.replace(['\t', '\n', '\r'], " ");
+        let sp = w
+            .split_path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "{}\t{}\t{}\t{}",
+            clean_name, w.active_tab, w.split_enabled, sp
+        ));
+        for t in &w.tabs {
+            out.push('\t');
+            out.push_str(&t.display().to_string());
+        }
+        out.push('\n');
+    }
+    let _ = std::fs::write(path, out);
+}
+
 fn folder_prefs_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(|d| PathBuf::from(d).join("FastExplorer").join("folder_prefs.txt"))
@@ -6241,7 +6868,7 @@ fn save_folder_prefs(map: &HashMap<String, FolderPref>) {
     let _ = std::fs::write(cfg, out);
 }
 
-fn parse_startup_target() -> (PathBuf, Option<PathBuf>) {
+fn parse_startup_target() -> (PathBuf, Option<PathBuf>, bool) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut raw_target: Option<String> = None;
 
@@ -6270,17 +6897,17 @@ fn parse_startup_target() -> (PathBuf, Option<PathBuf>) {
                 .parent()
                 .map(|d| d.to_path_buf())
                 .unwrap_or_else(|| PathBuf::from("C:\\"));
-            return (dir, Some(p));
+            return (dir, Some(p), true);
         }
         if p.is_dir() {
-            return (p, None);
+            return (p, None, true);
         }
     }
 
     let fallback = std::env::var_os("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:\\"));
-    (fallback, None)
+    (fallback, None, false)
 }
 
 #[repr(C)]
@@ -6326,7 +6953,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    let (initial_path, initial_select) = parse_startup_target();
+    let (initial_path, initial_select, has_cli_target) = parse_startup_target();
     let settings = load_app_settings();
 
     let icon = egui::IconData {
@@ -6358,6 +6985,7 @@ fn main() -> eframe::Result<()> {
                 cc,
                 initial_path,
                 initial_select,
+                has_cli_target,
                 settings,
             )))
         }),
