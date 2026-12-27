@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui;
@@ -39,6 +39,20 @@ use shell_win::{
 };
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+const HOME_PATH: &str = "home://";
+
+#[inline]
+fn is_home_path(path: &Path) -> bool {
+    path == Path::new(HOME_PATH)
+}
+
+#[derive(Clone, Default)]
+struct HomeDashboardData {
+    downloads_path: Option<PathBuf>,
+    downloads_new_week: usize,
+    downloads_preview: Vec<FileEntry>,
+    recent_files: Vec<FileEntry>,
+}
 
 enum UpdateEvent {
     CheckDone(Result<Option<UpdateInfo>, String>, bool),
@@ -46,6 +60,7 @@ enum UpdateEvent {
     MountDone(Result<PathBuf, String>, PathBuf),
     EjectDone,
     DrivesUpdated(Vec<SidebarPlace>),
+    HomeDataLoaded(HomeDashboardData),
     FileOpDone {
         op_name: String,
         ok: bool,
@@ -313,6 +328,8 @@ struct FastExplorerApp {
     has_cli_target: bool,
     active_file_ops: usize,
     active_op_label: String,
+    home_data: HomeDashboardData,
+    home_search_buf: String,
 
     sort_col: SortCol,
     sort_dir: SortDir,
@@ -531,6 +548,8 @@ impl FastExplorerApp {
             has_cli_target,
             active_file_ops: 0,
             active_op_label: String::new(),
+            home_data: HomeDashboardData::default(),
+            home_search_buf: String::new(),
 
             sort_col: SortCol::Name,
             sort_dir: SortDir::Asc,
@@ -645,8 +664,20 @@ impl FastExplorerApp {
 
         app.sync_visuals(&cc.egui_ctx);
         app.spawn_drives_refresh(&cc.egui_ctx);
+        app.spawn_home_data_refresh(&cc.egui_ctx);
         app.load_dir(initial_path, false);
         app
+    }
+
+    fn spawn_home_data_refresh(&self, ctx: &egui::Context) {
+        let tx = self.update_tx.clone();
+        let ctx_c = ctx.clone();
+        let places = self.pinned_places.clone();
+        std::thread::spawn(move || {
+            let data = collect_home_dashboard_data(&places);
+            let _ = tx.send(UpdateEvent::HomeDataLoaded(data));
+            ctx_c.request_repaint();
+        });
     }
 
     fn spawn_drives_refresh(&self, ctx: &egui::Context) {
@@ -894,16 +925,29 @@ impl FastExplorerApp {
             self.history_idx = self.history.len() - 1;
         }
         self.current_path = path.clone();
-        self.address_input = path.display().to_string();
+        self.address_input = if is_home_path(&path) {
+            "Home".to_string()
+        } else {
+            path.display().to_string()
+        };
         self.search_query.clear();
         self.selected_path = None;
         self.selected_paths.clear();
         self.selection_anchor = None;
         self.renaming_path = None;
         self.error_msg = None;
-        self.loading = true;
         self.next_dir_seq += 1;
         self.dir_seq = self.next_dir_seq;
+
+        if is_home_path(&path) {
+            self.loading = false;
+            self.all_entries.clear();
+            self.filtered_indices.clear();
+            self.display_rows.clear();
+            self.save_session_now();
+            return;
+        }
+        self.loading = true;
 
         if self.textures.len() > 400 {
             self.textures.retain(|k, _| {
@@ -939,6 +983,7 @@ impl FastExplorerApp {
 
     fn silent_refresh(&mut self) {
         if self.loading
+            || is_home_path(&self.current_path)
             || self.is_searching()
             || self.renaming_path.is_some()
             || !self.dragging_paths.is_empty()
@@ -959,7 +1004,7 @@ impl FastExplorerApp {
     }
 
     fn ensure_folder_size_requested(&mut self) {
-        if self.is_searching() {
+        if self.is_searching() || is_home_path(&self.current_path) {
             return;
         }
         // Prefer calculating selected folder size if a single subfolder is selected; otherwise current folder
@@ -1522,6 +1567,9 @@ impl FastExplorerApp {
                 }
                 UpdateEvent::DrivesUpdated(drives) => {
                     self.drives = drives;
+                }
+                UpdateEvent::HomeDataLoaded(data) => {
+                    self.home_data = data;
                 }
                 UpdateEvent::FileOpDone {
                     op_name: _,
@@ -2344,11 +2392,15 @@ impl FastExplorerApp {
                         } else {
                             &self.tabs[i].current_path
                         };
-                        let title = tab_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| tab_path.display().to_string());
+                        let title = if is_home_path(tab_path) {
+                            "Home".to_string()
+                        } else {
+                            tab_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| tab_path.display().to_string())
+                        };
                         let fill = if is_cur {
                             th.card_fill
                         } else {
@@ -2611,7 +2663,11 @@ impl FastExplorerApp {
                     }
                     if ui.button("🔄").on_hover_text("Refresh (F5)").clicked() {
                         self.spawn_drives_refresh(ctx);
-                        self.refresh();
+                        if is_home_path(&self.current_path) {
+                            self.spawn_home_data_refresh(ctx);
+                        } else {
+                            self.refresh();
+                        }
                     }
 
                     // Address bar
@@ -2628,7 +2684,9 @@ impl FastExplorerApp {
                     }
                     if addr_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         let raw = self.address_input.trim().to_string();
-                        if !raw.is_empty() {
+                        if raw.eq_ignore_ascii_case("home") || raw.eq_ignore_ascii_case(HOME_PATH) {
+                            self.load_dir(PathBuf::from(HOME_PATH), true);
+                        } else if !raw.is_empty() {
                             let p = PathBuf::from(&raw);
                             if raw.starts_with("\\\\") || !p.is_file() {
                                 self.load_dir(p, true);
@@ -3103,12 +3161,15 @@ impl FastExplorerApp {
                         return;
                     }
                     if show_split_border {
-                        let pane_title = self
-                            .current_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| self.current_path.display().to_string());
+                        let pane_title = if is_home_path(&self.current_path) {
+                            "Home".to_string()
+                        } else {
+                            self.current_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| self.current_path.display().to_string())
+                        };
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!("📁 {pane_title}"))
@@ -3190,6 +3251,10 @@ impl FastExplorerApp {
                         }
                         return;
                     }
+                    if is_home_path(&self.current_path) && !self.is_searching() {
+                        self.render_home_dashboard(ui);
+                        return;
+                    }
                     match self.view_mode {
                         ViewMode::Details => self.render_details_view(ui),
                         ViewMode::Icons => self.render_grid_view(ui, false),
@@ -3198,6 +3263,634 @@ impl FastExplorerApp {
                     }
                 });
         });
+    }
+
+    fn render_home_dashboard(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme();
+        let mut nav_target: Option<PathBuf> = None;
+        let mut open_file_target: Option<PathBuf> = None;
+        let mut quick_search: Option<String> = None;
+        let mut open_ws_idx: Option<usize> = None;
+
+        let (year, month, day, weekday, hour, min) = local_calendar_now();
+        let greeting = if hour < 11 {
+            "Selamat Pagi"
+        } else if hour < 15 {
+            "Selamat Siang"
+        } else if hour < 18 {
+            "Selamat Sore"
+        } else {
+            "Selamat Malam"
+        };
+        let weekday_names = ["Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu"];
+        let month_names = [
+            "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des",
+        ];
+        let day_name = weekday_names[weekday as usize % 7];
+        let month_name = month_names[(month.saturating_sub(1) as usize).min(11)];
+
+        let card_bg = if th.light {
+            Color32::from_rgba_unmultiplied(245, 247, 252, 230)
+        } else {
+            Color32::from_rgba_unmultiplied(38, 40, 48, 225)
+        };
+        let card_border = if th.light {
+            Color32::from_rgba_unmultiplied(214, 220, 232, 210)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+        };
+        let pill_bg = if th.light {
+            Color32::from_rgba_unmultiplied(240, 243, 250, 235)
+        } else {
+            Color32::from_rgba_unmultiplied(44, 46, 56, 235)
+        };
+
+        let find_place = |name: &str| -> Option<PathBuf> {
+            self.pinned_places
+                .iter()
+                .find(|p| p.label.eq_ignore_ascii_case(name))
+                .map(|p| p.path.clone())
+        };
+        let downloads_dir = find_place("Downloads");
+        let documents_dir = find_place("Documents");
+        let pictures_dir = find_place("Pictures");
+        let desktop_dir = find_place("Desktop");
+
+        egui::ScrollArea::vertical()
+            .id_salt("home_dashboard_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let avail_w = ui.available_width();
+                let content_w = avail_w.min(860.0).max(320.0);
+                let side_pad = ((avail_w - content_w) * 0.5).max(14.0);
+
+                ui.add_space(26.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(side_pad);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(content_w, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            // 1. Greeting Header
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(greeting)
+                                        .size(34.0)
+                                        .strong()
+                                        .color(th.text_primary),
+                                );
+                            });
+                            ui.add_space(16.0);
+
+                            // 2. Centered Search Pill
+                            let search_w = (content_w * 0.72).clamp(280.0, 580.0);
+                            ui.vertical_centered(|ui| {
+                                egui::Frame::none()
+                                    .fill(pill_bg)
+                                    .stroke(Stroke::new(1.2_f32, card_border))
+                                    .rounding(Rounding::same(22.0))
+                                    .inner_margin(egui::Margin::symmetric(16.0, 9.0))
+                                    .show(ui, |ui| {
+                                        ui.set_width(search_w);
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new("🔍")
+                                                    .size(15.0)
+                                                    .color(Color32::from_rgb(108, 122, 245)),
+                                            );
+                                            let te = ui.add(
+                                                egui::TextEdit::singleline(&mut self.home_search_buf)
+                                                    .frame(false)
+                                                    .desired_width((search_w - 130.0).max(120.0))
+                                                    .hint_text("Cari file atau folder di seluruh PC..."),
+                                            );
+                                            if te.lost_focus()
+                                                && ui.input(|i| i.key_pressed(Key::Enter))
+                                                && !self.home_search_buf.trim().is_empty()
+                                            {
+                                                quick_search =
+                                                    Some(self.home_search_buf.trim().to_string());
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new("On this PC")
+                                                            .size(11.5)
+                                                            .color(th.text_muted),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                            });
+                            ui.add_space(14.0);
+
+                            // 3. Quick Filter Pills
+                            ui.vertical_centered(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    let pills: [(&str, Color32, u8); 4] = [
+                                        ("Downloads", Color32::from_rgb(112, 92, 245), 0),
+                                        ("Dokumen", Color32::from_rgb(44, 148, 245), 1),
+                                        ("Gambar", Color32::from_rgb(235, 118, 45), 2),
+                                        ("PDFs", Color32::from_rgb(228, 76, 88), 3),
+                                    ];
+                                    let est_w = 4.0 * 108.0 + 24.0;
+                                    let lead = ((content_w - est_w) * 0.5).max(0.0);
+                                    ui.add_space(lead);
+                                    for (lbl, dot_col, action_id) in pills {
+                                        let resp = egui::Frame::none()
+                                            .fill(pill_bg)
+                                            .stroke(Stroke::new(1.0_f32, card_border))
+                                            .rounding(Rounding::same(16.0))
+                                            .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                                            .show(ui, |ui| {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                                    let (dot_r, _) = ui.allocate_exact_size(
+                                                        Vec2::splat(10.0),
+                                                        Sense::hover(),
+                                                    );
+                                                    ui.painter().circle_filled(
+                                                        dot_r.center(),
+                                                        5.0,
+                                                        dot_col,
+                                                    );
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(lbl)
+                                                                .size(12.5)
+                                                                .strong()
+                                                                .color(th.text_primary),
+                                                        )
+                                                        .selectable(false),
+                                                    );
+                                                });
+                                            })
+                                            .response
+                                            .interact(Sense::click())
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if resp.clicked() {
+                                            match action_id {
+                                                0 => nav_target = downloads_dir.clone(),
+                                                1 => nav_target = documents_dir.clone(),
+                                                2 => nav_target = pictures_dir.clone(),
+                                                3 => quick_search = Some(".pdf".to_string()),
+                                                _ => {}
+                                            }
+                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                });
+                            });
+                            ui.add_space(24.0);
+
+                            // 4. WIDGETS Section (4 frosted cards)
+                            ui.label(
+                                RichText::new("WIDGETS")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(th.text_muted),
+                            );
+                            ui.add_space(8.0);
+
+                            let gap = 12.0;
+                            let cols = if content_w >= 680.0 { 4 } else { 2 };
+                            let card_w = ((content_w - gap * (cols as f32 - 1.0)) / cols as f32)
+                                .max(150.0);
+                            let card_h = 156.0;
+
+                            let draw_widget_frame = |ui: &mut egui::Ui,
+                                                     body: &mut dyn FnMut(&mut egui::Ui)| {
+                                egui::Frame::none()
+                                    .fill(card_bg)
+                                    .stroke(Stroke::new(1.0_f32, card_border))
+                                    .rounding(Rounding::same(16.0))
+                                    .inner_margin(egui::Margin::same(14.0))
+                                    .show(ui, |ui| {
+                                        ui.set_min_size(Vec2::new(card_w - 28.0, card_h - 28.0));
+                                        ui.set_max_size(Vec2::new(card_w - 28.0, card_h - 28.0));
+                                        body(ui);
+                                    });
+                            };
+
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+
+                                // Widget 1: TODAY
+                                draw_widget_frame(ui, &mut |ui| {
+                                    ui.label(
+                                        RichText::new("HARI INI")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(Color32::from_rgb(232, 84, 112)),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{day:02}"))
+                                                .size(36.0)
+                                                .strong()
+                                                .color(th.text_primary),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                RichText::new(day_name)
+                                                    .size(13.0)
+                                                    .strong()
+                                                    .color(th.text_primary),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!("{month_name} {year}"))
+                                                    .size(12.0)
+                                                    .color(th.text_secondary),
+                                            );
+                                        });
+                                    });
+                                    ui.add_space(16.0);
+                                    ui.label(
+                                        RichText::new(format!("{hour:02}:{min:02} WITA"))
+                                            .size(12.5)
+                                            .color(th.text_muted),
+                                    );
+                                });
+
+                                // Widget 2: DOWNLOADS INBOX
+                                let dl_count = self.home_data.downloads_new_week;
+                                let dl_preview: Vec<FileEntry> =
+                                    self.home_data.downloads_preview.clone();
+                                draw_widget_frame(ui, &mut |ui| {
+                                    ui.label(
+                                        RichText::new("DOWNLOADS")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(Color32::from_rgb(56, 152, 245)),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{dl_count}"))
+                                                .size(28.0)
+                                                .strong()
+                                                .color(th.text_primary),
+                                        );
+                                        ui.label(
+                                            RichText::new("baru minggu ini")
+                                                .size(11.5)
+                                                .color(th.text_secondary),
+                                        );
+                                    });
+                                    ui.add_space(6.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        for item in dl_preview.iter().take(4) {
+                                            if let Some(tex) =
+                                                self.get_or_request_icon(item, IconKind::Small)
+                                            {
+                                                let r = ui
+                                                    .image((tex.id(), Vec2::splat(24.0)))
+                                                    .on_hover_text(&item.name);
+                                                if r.clicked() {
+                                                    open_file_target = Some(item.path.clone());
+                                                }
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(12.0);
+                                    let link = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new("Buka Downloads ›")
+                                                    .size(12.0)
+                                                    .color(Color32::from_rgb(108, 126, 248)),
+                                            )
+                                            .selectable(false)
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if link.clicked() {
+                                        nav_target = downloads_dir.clone();
+                                    }
+                                });
+
+                                // Widget 3: DISK SPACE (Ring Gauge)
+                                let primary_drive = self
+                                    .drives
+                                    .iter()
+                                    .find(|d| d.total_bytes > 0)
+                                    .cloned();
+                                draw_widget_frame(ui, &mut |ui| {
+                                    ui.label(
+                                        RichText::new("DISK SPACE")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(Color32::from_rgb(138, 114, 248)),
+                                    );
+                                    ui.add_space(6.0);
+                                    if let Some(drv) = &primary_drive {
+                                        let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+                                        let frac = (used as f32 / drv.total_bytes as f32)
+                                            .clamp(0.0, 1.0);
+                                        let pct = (frac * 100.0).round() as u32;
+                                        ui.horizontal(|ui| {
+                                            let (ring_r, _) = ui.allocate_exact_size(
+                                                Vec2::splat(48.0),
+                                                Sense::hover(),
+                                            );
+                                            paint_ring_gauge(
+                                                ui.painter(),
+                                                ring_r.center(),
+                                                20.0,
+                                                frac,
+                                                th.light,
+                                                &format!("{pct}%"),
+                                                th.text_primary,
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(format_drive_gb(drv.free_bytes))
+                                                        .size(15.0)
+                                                        .strong()
+                                                        .color(th.text_primary),
+                                                );
+                                                ui.label(
+                                                    RichText::new("tersedia")
+                                                        .size(11.5)
+                                                        .color(th.text_secondary),
+                                                );
+                                            });
+                                        });
+                                        ui.add_space(10.0);
+                                        let link = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("Buka {} ›", drv.label))
+                                                        .size(12.0)
+                                                        .color(Color32::from_rgb(108, 126, 248)),
+                                                )
+                                                .truncate()
+                                                .selectable(false)
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if link.clicked() {
+                                            nav_target = Some(drv.path.clone());
+                                        }
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Memuat drive...")
+                                                .size(12.0)
+                                                .color(th.text_muted),
+                                        );
+                                    }
+                                });
+
+                                // Widget 4: WORKSPACES & PINNED
+                                let ws_list = self.workspaces.clone();
+                                let pins_list = self.custom_pins.clone();
+                                let extra_drives: Vec<SidebarPlace> = self
+                                    .drives
+                                    .iter()
+                                    .filter(|d| d.total_bytes > 0)
+                                    .skip(1)
+                                    .take(2)
+                                    .cloned()
+                                    .collect();
+                                draw_widget_frame(ui, &mut |ui| {
+                                    ui.label(
+                                        RichText::new("AKSES CEPAT")
+                                            .size(10.5)
+                                            .strong()
+                                            .color(Color32::from_rgb(238, 168, 46)),
+                                    );
+                                    ui.add_space(6.0);
+                                    let mut shown = 0;
+                                    for (wi, ws) in ws_list.iter().take(2).enumerate() {
+                                        let r = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("◫ {}", ws.name))
+                                                        .size(12.5)
+                                                        .color(th.text_primary),
+                                                )
+                                                .truncate()
+                                                .selectable(false)
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if r.clicked() {
+                                            open_ws_idx = Some(wi);
+                                        }
+                                        ui.add_space(3.0);
+                                        shown += 1;
+                                    }
+                                    for pin in pins_list.iter().take(3 - shown) {
+                                        let name = pin
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_else(|| pin.display().to_string());
+                                        let r = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("📌 {name}"))
+                                                        .size(12.5)
+                                                        .color(th.text_primary),
+                                                )
+                                                .truncate()
+                                                .selectable(false)
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if r.clicked() {
+                                            nav_target = Some(pin.clone());
+                                        }
+                                        ui.add_space(3.0);
+                                        shown += 1;
+                                    }
+                                    for drv in &extra_drives {
+                                        if shown >= 3 {
+                                            break;
+                                        }
+                                        let r = ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new(format!(
+                                                        "💾 {} ({} free)",
+                                                        drv.label,
+                                                        format_drive_gb(drv.free_bytes)
+                                                    ))
+                                                    .size(12.0)
+                                                    .color(th.text_primary),
+                                                )
+                                                .truncate()
+                                                .selectable(false)
+                                                .sense(Sense::click()),
+                                            )
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        if r.clicked() {
+                                            nav_target = Some(drv.path.clone());
+                                        }
+                                        ui.add_space(3.0);
+                                        shown += 1;
+                                    }
+                                    if shown == 0 {
+                                        if let Some(desk) = &desktop_dir {
+                                            let r = ui
+                                                .add(
+                                                    egui::Label::new(
+                                                        RichText::new("🖥 Buka Desktop ›")
+                                                            .size(12.5)
+                                                            .color(th.text_primary),
+                                                    )
+                                                    .selectable(false)
+                                                    .sense(Sense::click()),
+                                                )
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                            if r.clicked() {
+                                                nav_target = Some(desk.clone());
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+
+                            ui.add_space(24.0);
+
+                            // 5. RECENT FILES Section
+                            ui.label(
+                                RichText::new("TERBARU")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(th.text_muted),
+                            );
+                            ui.add_space(8.0);
+
+                            let recents = self.home_data.recent_files.clone();
+                            if recents.is_empty() {
+                                ui.label(
+                                    RichText::new("Belum ada file terbaru.")
+                                        .size(12.5)
+                                        .color(th.text_muted),
+                                );
+                            } else {
+                                let tile_gap = 12.0;
+                                let tile_cols = (content_w / 138.0).floor().clamp(3.0, 6.0) as usize;
+                                let tile_w = ((content_w - tile_gap * (tile_cols as f32 - 1.0))
+                                    / tile_cols as f32)
+                                    .max(105.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::splat(tile_gap);
+                                    for entry in recents.iter().take(tile_cols * 2) {
+                                        let tex = self
+                                            .get_or_request_icon(entry, IconKind::Thumbnail)
+                                            .map(|t| t.id());
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            Vec2::new(tile_w, 132.0),
+                                            Sense::click(),
+                                        );
+                                        let resp = resp
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                            .on_hover_text(entry.path.display().to_string());
+                                        let thumb_rect = egui::Rect::from_min_size(
+                                            rect.min,
+                                            Vec2::new(tile_w, 86.0),
+                                        );
+                                        ui.painter().rect(
+                                            thumb_rect,
+                                            Rounding::same(12.0),
+                                            if resp.hovered() {
+                                                th.sidebar_hover
+                                            } else {
+                                                card_bg
+                                            },
+                                            Stroke::new(1.0_f32, card_border),
+                                        );
+                                        if let Some(id) = tex {
+                                            let img_r = egui::Rect::from_center_size(
+                                                thumb_rect.center(),
+                                                Vec2::splat(56.0),
+                                            );
+                                            ui.painter().image(
+                                                id,
+                                                img_r,
+                                                egui::Rect::from_min_max(
+                                                    egui::pos2(0.0, 0.0),
+                                                    egui::pos2(1.0, 1.0),
+                                                ),
+                                                Color32::WHITE,
+                                            );
+                                        }
+                                        let name_rect = egui::Rect::from_min_size(
+                                            egui::pos2(rect.left() + 2.0, thumb_rect.bottom() + 6.0),
+                                            Vec2::new(tile_w - 4.0, 18.0),
+                                        );
+                                        let mut n_ui = ui.new_child(
+                                            egui::UiBuilder::new().max_rect(name_rect),
+                                        );
+                                        n_ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&entry.name)
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(th.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(false),
+                                        );
+                                        let time_str = format_timestamp(entry.modified_secs);
+                                        ui.painter().text(
+                                            egui::pos2(rect.left() + 2.0, thumb_rect.bottom() + 26.0),
+                                            egui::Align2::LEFT_TOP,
+                                            &time_str,
+                                            egui::FontId::proportional(10.5),
+                                            th.text_muted,
+                                        );
+                                        if resp.clicked() {
+                                            open_file_target = Some(entry.path.clone());
+                                        }
+                                        resp.context_menu(|ui| {
+                                            if ui.button("Open").clicked() {
+                                                open_file_target = Some(entry.path.clone());
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Buka folder lokasi").clicked() {
+                                                if let Some(par) = entry.path.parent() {
+                                                    nav_target = Some(par.to_path_buf());
+                                                }
+                                                ui.close_menu();
+                                            }
+                                        });
+                                    }
+                                });
+                            }
+                            ui.add_space(20.0);
+                        },
+                    );
+                });
+            });
+
+        if let Some(q) = quick_search {
+            self.search_all_drives = true;
+            self.search_query = q;
+            self.rebuild_filter();
+        }
+        if let Some(wi) = open_ws_idx {
+            if let Some(ws) = self.workspaces.get(wi).cloned() {
+                self.apply_saved_session(SavedSession {
+                    tabs: ws.tabs,
+                    active_tab: ws.active_tab,
+                    split_enabled: ws.split_enabled,
+                    split_path: ws.split_path,
+                });
+            }
+        }
+        if let Some(dir) = nav_target {
+            self.load_dir(dir, true);
+        } else if let Some(file) = open_file_target {
+            self.open_file(ui.ctx(), file);
+        }
     }
 
     fn render_central_panel(&mut self, ctx: &egui::Context) {
@@ -4657,6 +5350,12 @@ impl FastExplorerApp {
                         };
                         ui.label(
                             RichText::new(msg)
+                                .size(12.0)
+                                .color(th.text_secondary),
+                        );
+                    } else if is_home_path(&self.current_path) {
+                        ui.label(
+                            RichText::new("Home")
                                 .size(12.0)
                                 .color(th.text_secondary),
                         );
@@ -6870,6 +7569,173 @@ fn save_folder_prefs(map: &HashMap<String, FolderPref>) {
     let _ = std::fs::write(cfg, out);
 }
 
+fn local_calendar_now() -> (i64, i64, i64, i64, i64, i64) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let local_secs = now_secs + 8 * 3600; // UTC+8
+    let days = local_secs.div_euclid(86400);
+    let rem = local_secs.rem_euclid(86400);
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+    let weekday = (days + 4).rem_euclid(7); // 1970-01-01 was Thursday (4)
+    let z = days + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d, weekday, hour, min)
+}
+
+fn paint_ring_gauge(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    frac: f32,
+    light: bool,
+    label: &str,
+    text_col: Color32,
+) {
+    let track_col = if light {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+    };
+    painter.circle_stroke(center, radius, Stroke::new(5.0_f32, track_col));
+
+    let segs = 36;
+    let active_segs = ((frac.clamp(0.0, 1.0) * segs as f32).round() as usize).max(1);
+    let fill_col = if frac >= 0.90 {
+        Color32::from_rgb(235, 77, 61)
+    } else if frac >= 0.80 {
+        Color32::from_rgb(245, 166, 35)
+    } else {
+        Color32::from_rgb(122, 108, 248)
+    };
+    let start_ang = -std::f32::consts::FRAC_PI_2;
+    let mut pts = Vec::with_capacity(active_segs + 1);
+    for i in 0..=active_segs {
+        let ang = start_ang + (i as f32 / segs as f32) * std::f32::consts::TAU;
+        pts.push(egui::pos2(
+            center.x + radius * ang.cos(),
+            center.y + radius * ang.sin(),
+        ));
+    }
+    if pts.len() >= 2 {
+        painter.add(egui::Shape::line(pts, Stroke::new(5.0_f32, fill_col)));
+    }
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        label,
+        egui::FontId::proportional(11.0),
+        text_col,
+    );
+}
+
+fn collect_home_dashboard_data(places: &[SidebarPlace]) -> HomeDashboardData {
+    use std::os::windows::fs::MetadataExt;
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let week_cutoff = now_secs - 7 * 86_400;
+
+    let mut data = HomeDashboardData::default();
+    let mut all_recent: Vec<FileEntry> = Vec::new();
+    let mut dl_files: Vec<FileEntry> = Vec::new();
+
+    for place in places {
+        if !matches!(
+            place.label.as_str(),
+            "Downloads" | "Documents" | "Desktop" | "Pictures"
+        ) {
+            continue;
+        }
+        let is_dl = place.label == "Downloads";
+        if is_dl {
+            data.downloads_path = Some(place.path.clone());
+        }
+        let Ok(rd) = std::fs::read_dir(&place.path) else {
+            continue;
+        };
+        for item in rd.flatten() {
+            let Ok(meta) = item.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                continue;
+            }
+            let is_hidden = (meta.file_attributes() & (0x2 | 0x4)) != 0;
+            if is_hidden {
+                continue;
+            }
+            let path = item.path();
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.eq_ignore_ascii_case("desktop.ini") || name.starts_with("~$") {
+                continue;
+            }
+            let modified_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            if is_dl && modified_secs >= week_cutoff {
+                data.downloads_new_week += 1;
+            }
+            let ext_lower = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_lowercase())
+                .unwrap_or_default();
+            let per_file_icon = matches!(ext_lower.as_str(), "exe" | "ico" | "lnk" | "");
+            let small_icon_key = if per_file_icon {
+                format!("file:{}", path.display())
+            } else {
+                format!("ext:{ext_lower}")
+            };
+            let large_icon_key = format!("l{small_icon_key}");
+            let thumb_key = format!("thumb:{}", path.display());
+            let preview_key = format!("prev:{}", path.display());
+            let fe = FileEntry {
+                name_lower: name.to_lowercase(),
+                name,
+                path,
+                is_dir: false,
+                is_hidden: false,
+                size: meta.len(),
+                modified_secs,
+                type_name: ext_lower.to_uppercase(),
+                small_icon_key,
+                large_icon_key,
+                thumb_key,
+                preview_key,
+                use_file_attrs_for_icon: !per_file_icon,
+            };
+            if is_dl {
+                dl_files.push(fe.clone());
+            }
+            all_recent.push(fe);
+        }
+    }
+
+    dl_files.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs));
+    dl_files.truncate(4);
+    data.downloads_preview = dl_files;
+
+    all_recent.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs));
+    all_recent.truncate(12);
+    data.recent_files = all_recent;
+    data
+}
+
 fn parse_startup_target() -> (PathBuf, Option<PathBuf>, bool) {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut raw_target: Option<String> = None;
@@ -6906,10 +7772,7 @@ fn parse_startup_target() -> (PathBuf, Option<PathBuf>, bool) {
         }
     }
 
-    let fallback = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:\\"));
-    (fallback, None, false)
+    (PathBuf::from(HOME_PATH), None, false)
 }
 
 #[repr(C)]

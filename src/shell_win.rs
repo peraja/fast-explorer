@@ -30,7 +30,7 @@ use windows::Win32::System::Ole::{
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, DragQueryFileW, DROPFILES, FOLDERID_Desktop, FOLDERID_Documents,
-    FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_Videos,
+    FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
     ILCreateFromPathW, ILFree, IShellItemArray, IShellItemImageFactory,
     SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW,
     SHGetFileInfoW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, FOF_ALLOWUNDO,
@@ -74,8 +74,13 @@ fn to_wide_str(s: &str) -> Vec<u16> {
 }
 
 pub fn get_known_folders() -> Vec<SidebarPlace> {
+    let mut out = vec![SidebarPlace {
+        label: "Home".to_string(),
+        path: PathBuf::from("home://"),
+        free_bytes: 0,
+        total_bytes: 0,
+    }];
     let defs = [
-        ("Home", &FOLDERID_Profile),
         ("Desktop", &FOLDERID_Desktop),
         ("Downloads", &FOLDERID_Downloads),
         ("Documents", &FOLDERID_Documents),
@@ -84,7 +89,6 @@ pub fn get_known_folders() -> Vec<SidebarPlace> {
         ("Videos", &FOLDERID_Videos),
     ];
 
-    let mut out = Vec::new();
     for (label, id) in defs {
         unsafe {
             if let Ok(pwstr) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) {
