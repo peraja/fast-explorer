@@ -480,6 +480,58 @@ fn box_blur_v(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, radius
     }
 }
 
+#[inline]
+fn sdf_folder_back(
+    px: f32,
+    py: f32,
+    x0: f32,
+    x1: f32,
+    tab_top: f32,
+    body_top: f32,
+    y1: f32,
+) -> f32 {
+    let r = 20.0_f32;
+    let slope_x0 = 92.0_f32;
+    let slope_x1 = 126.0_f32;
+    let t = smoothstep(slope_x0, slope_x1, px);
+    let top_y = tab_top + (body_top - tab_top) * t;
+
+    // Exact tangent rounded corners at all 4 outer corners + smooth C1 S-curve top
+    if px < x0 + r && py < tab_top + r {
+        let dx = px - (x0 + r);
+        let dy = py - (tab_top + r);
+        return (dx * dx + dy * dy).sqrt() - r;
+    }
+    if px > x1 - r && py < body_top + r {
+        let dx = px - (x1 - r);
+        let dy = py - (body_top + r);
+        return (dx * dx + dy * dy).sqrt() - r;
+    }
+    if px < x0 + r && py > y1 - r {
+        let dx = px - (x0 + r);
+        let dy = py - (y1 - r);
+        return (dx * dx + dy * dy).sqrt() - r;
+    }
+    if px > x1 - r && py > y1 - r {
+        let dx = px - (x1 - r);
+        let dy = py - (y1 - r);
+        return (dx * dx + dy * dy).sqrt() - r;
+    }
+
+    // Approximate perpendicular distance to the smooth sloped top curve
+    let d_top = if px >= slope_x0 && px <= slope_x1 {
+        let u = (px - slope_x0) / (slope_x1 - slope_x0);
+        let dydx = (body_top - tab_top) * 6.0 * u * (1.0 - u) / (slope_x1 - slope_x0);
+        (top_y - py) / (1.0 + dydx * dydx).sqrt()
+    } else {
+        top_y - py
+    };
+    let d_bot = py - y1;
+    let d_left = x0 - px;
+    let d_right = px - x1;
+    d_top.max(d_bot).max(d_left).max(d_right)
+}
+
 /// Generate a 2x-retina Figma-style Glassmorphism folder texture with TRUE Gaussian backdrop blur.
 /// Returns (width, height, rgba_bytes). Cached once per color on GPU for 144fps rendering.
 pub fn render_glass_folder_rgba(back: Color32, front: Color32) -> (usize, usize, Vec<u8>) {
@@ -496,37 +548,21 @@ pub fn render_glass_folder_rgba(back: Color32, front: Color32) -> (usize, usize,
 
     let x0 = 12.0_f32;
     let x1 = 236.0_f32;
-    let tab_top = 8.0_f32;
+    let tab_top = 10.0_f32;
     let body_top = 42.0_f32;
     let y1 = 208.0_f32;
     let flap_top = 84.0_f32;
 
-    // Pass 1: Back folder silhouette + 3 fanned white peeking cards (extending down behind the glass!)
+    // Pass 1: Smooth continuous back folder silhouette + 3 fanned white peeking cards
     for y in 0..h {
         let py = y as f32 + 0.5;
         for x in 0..w {
             let px = x as f32 + 0.5;
             let idx = y * w + x;
 
-            // Smooth S-curve top contour for the folder back wall + left tab
-            let top_contour = if px < 92.0 {
-                tab_top
-            } else if px > 126.0 {
-                body_top
-            } else {
-                let t = smoothstep(92.0, 126.0, px);
-                tab_top + (body_top - tab_top) * t
-            };
-            // Rounded silhouette combining left tab + main body
-            let d_body = sdf_rounded_rect(px, py, x0, body_top, x1, y1, 22.0);
-            let d_tab = sdf_rounded_rect(px, py, x0, tab_top, 114.0, body_top + 28.0, 20.0);
-            let mut d_back = d_body.min(d_tab);
-            if px >= 92.0 && px <= 128.0 && py < body_top + 6.0 {
-                d_back = (py - top_contour).max(x0 - px).max(px - x1);
-            }
+            let d_back = sdf_folder_back(px, py, x0, x1, tab_top, body_top, y1);
             let back_cov = 1.0 - smoothstep(-0.8, 0.9, d_back);
             if back_cov > 0.001 {
-                // Slight rich vertical warmth on back folder
                 let vt = ((py - tab_top) / (y1 - tab_top)).clamp(0.0, 1.0);
                 let shade = 1.04 - vt * 0.10;
                 alpha_blend(
@@ -540,16 +576,16 @@ pub fn render_glass_folder_rgba(back: Color32, front: Color32) -> (usize, usize,
                 );
             }
 
-            // 3 Fanned tilted white cards peeking out and extending deep behind the glass pocket!
+            // 3 Fanned tilted white cards cleanly tucked inside [x0+14 .. x1-14] (zero top clipping!)
             // Card A (back-right tilt)
-            let d_c1 = sdf_rot_rounded_rect(px, py, 148.0, 118.0, 52.0, 56.0, 0.24, 14.0);
+            let d_c1 = sdf_rot_rounded_rect(px, py, 148.0, 122.0, 48.0, 52.0, 0.22, 14.0);
             let c1_cov = 1.0 - smoothstep(-0.8, 0.9, d_c1);
-            if c1_cov > 0.001 && py > top_contour - 2.0 {
+            if c1_cov > 0.001 {
                 alpha_blend(&mut base[idx], [0.95, 0.96, 0.98, c1_cov]);
             }
 
             // Card B (left tilt)
-            let d_c2 = sdf_rot_rounded_rect(px, py, 96.0, 120.0, 50.0, 56.0, -0.18, 14.0);
+            let d_c2 = sdf_rot_rounded_rect(px, py, 96.0, 124.0, 46.0, 52.0, -0.16, 14.0);
             let c2_sh = (1.0 - smoothstep(0.0, 7.0, d_c2)) * 0.14;
             if c2_sh > 0.001 && c1_cov > 0.01 {
                 alpha_blend(&mut base[idx], [0.0, 0.0, 0.0, c2_sh]);
@@ -559,8 +595,8 @@ pub fn render_glass_folder_rgba(back: Color32, front: Color32) -> (usize, usize,
                 alpha_blend(&mut base[idx], [0.98, 0.985, 0.995, c2_cov]);
             }
 
-            // Card C (center hero card rising highest with soft gray inner thumbnail)
-            let d_c3 = sdf_rot_rounded_rect(px, py, 118.0, 112.0, 54.0, 62.0, -0.34, 16.0);
+            // Card C (center hero card rising cleanly with soft gray inner thumbnail)
+            let d_c3 = sdf_rot_rounded_rect(px, py, 118.0, 118.0, 50.0, 56.0, -0.32, 16.0);
             let c3_sh = (1.0 - smoothstep(0.0, 8.0, d_c3)) * 0.16;
             if c3_sh > 0.001 && (c1_cov > 0.01 || c2_cov > 0.01) {
                 alpha_blend(&mut base[idx], [0.0, 0.0, 0.0, c3_sh]);
@@ -568,8 +604,7 @@ pub fn render_glass_folder_rgba(back: Color32, front: Color32) -> (usize, usize,
             let c3_cov = 1.0 - smoothstep(-0.8, 0.9, d_c3);
             if c3_cov > 0.001 {
                 alpha_blend(&mut base[idx], [1.0, 1.0, 1.0, c3_cov]);
-                // Inner rounded gray thumbnail shape (signature Figma detail!)
-                let d_in = sdf_rot_rounded_rect(px, py, 121.0, 122.0, 39.0, 44.0, -0.34, 11.0);
+                let d_in = sdf_rot_rounded_rect(px, py, 121.0, 127.0, 35.0, 40.0, -0.32, 11.0);
                 let in_cov = (1.0 - smoothstep(-0.8, 0.9, d_in)) * c3_cov;
                 if in_cov > 0.001 {
                     alpha_blend(&mut base[idx], [0.81, 0.83, 0.86, in_cov]);

@@ -374,16 +374,16 @@ impl ThemeColors {
         } else {
             Self {
                 light: false,
-                top_bar_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 202),
-                top_bar_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
-                sidebar_fill: Color32::from_rgba_unmultiplied(16, 18, 22, 188),
-                sidebar_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                outer_fill: Color32::from_rgba_unmultiplied(20, 22, 26, 205),
-                card_fill: Color32::from_rgba_unmultiplied(28, 29, 34, 236),
-                card_stroke: Color32::from_rgba_unmultiplied(255, 255, 255, 28),
-                header_fill: Color32::from_rgba_unmultiplied(33, 34, 40, 240),
-                status_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 210),
-                preview_fill: Color32::from_rgba_unmultiplied(26, 28, 34, 224),
+                top_bar_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 206),
+                top_bar_stroke: Color32::from_rgb(44, 46, 54),
+                sidebar_fill: Color32::from_rgba_unmultiplied(16, 18, 22, 196),
+                sidebar_stroke: Color32::from_rgb(44, 46, 54),
+                outer_fill: Color32::from_rgba_unmultiplied(20, 22, 26, 210),
+                card_fill: Color32::from_rgb(26, 28, 33),
+                card_stroke: Color32::from_rgb(46, 49, 58),
+                header_fill: Color32::from_rgb(32, 34, 40),
+                status_fill: Color32::from_rgba_unmultiplied(22, 24, 28, 214),
+                preview_fill: Color32::from_rgb(24, 26, 32),
                 text_primary: Color32::from_rgb(238, 240, 245),
                 text_secondary: Color32::from_rgb(162, 166, 176),
                 text_muted: Color32::from_rgb(140, 144, 154),
@@ -3965,19 +3965,19 @@ impl FastExplorerApp {
         let month_name = month_names[(month.saturating_sub(1) as usize).min(11)];
 
         let card_bg = if th.light {
-            Color32::from_rgba_unmultiplied(245, 247, 252, 238)
+            Color32::from_rgb(245, 247, 252)
         } else {
-            Color32::from_rgba_unmultiplied(38, 40, 48, 232)
+            Color32::from_rgb(35, 37, 45)
         };
         let card_border = if th.light {
-            Color32::from_rgba_unmultiplied(214, 220, 232, 220)
+            Color32::from_rgb(216, 222, 234)
         } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 24)
+            Color32::from_rgb(54, 57, 68)
         };
         let pill_bg = if th.light {
-            Color32::from_rgba_unmultiplied(240, 243, 250, 240)
+            Color32::from_rgb(240, 243, 250)
         } else {
-            Color32::from_rgba_unmultiplied(44, 46, 56, 240)
+            Color32::from_rgb(41, 43, 52)
         };
 
         let find_place = |name: &str| -> Option<PathBuf> {
@@ -8882,13 +8882,13 @@ fn paint_ring_gauge(
     text_col: Color32,
 ) {
     let track_col = if light {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+        Color32::from_rgb(220, 224, 232)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+        Color32::from_rgb(54, 57, 68)
     };
     painter.circle_stroke(center, radius, Stroke::new(5.0_f32, track_col));
 
-    let segs = 36;
+    let segs = 56;
     let active_segs = ((frac.clamp(0.0, 1.0) * segs as f32).round() as usize).max(1);
     let fill_col = if frac >= 0.90 {
         Color32::from_rgb(235, 77, 61)
