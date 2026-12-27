@@ -26,7 +26,8 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use tidy::{
     analyze_folder, build_tidy_plan, classify_file, execute_tidy_plan, is_actively_downloading,
-    render_glass_folder_rgba, undo_tidy_moves, FileKind, TidyPlanItem,
+    render_glass_folder_rgba, scan_folder_deep_progressive, undo_tidy_moves, DeepFolderInsights,
+    FileKind, TidyPlanItem,
 };
 use shell_win::{
     apply_window_backdrop, check_for_github_update, cleanup_old_exe_on_startup, compress_to_zip, disable_system_critical_error_popups,
@@ -290,6 +291,11 @@ enum UpdateEvent {
         ok: bool,
         clear_cut_paths: Vec<PathBuf>,
         deleted_paths: Vec<PathBuf>,
+    },
+    DeepInsightsUpdate {
+        seq: u64,
+        path: PathBuf,
+        data: DeepFolderInsights,
     },
 }
 
@@ -660,6 +666,9 @@ struct FastExplorerApp {
     // By-Kind virtual view, Folder Insights & 1-click Tidy with Undo
     active_kind_filter: Option<FileKind>,
     preview_show_insights: bool,
+    deep_insights_seq: Arc<AtomicU64>,
+    deep_insights_cache: HashMap<PathBuf, DeepFolderInsights>,
+    last_deep_insights_req: Option<PathBuf>,
     tidy_plan: Option<(PathBuf, Vec<TidyPlanItem>, usize)>,
     last_tidy_undo: Option<(PathBuf, Vec<(PathBuf, PathBuf)>)>,
 }
@@ -877,6 +886,9 @@ impl FastExplorerApp {
 
             active_kind_filter: None,
             preview_show_insights: true,
+            deep_insights_seq: Arc::new(AtomicU64::new(0)),
+            deep_insights_cache: HashMap::new(),
+            last_deep_insights_req: None,
             tidy_plan: None,
             last_tidy_undo: None,
         };
@@ -1169,6 +1181,7 @@ impl FastExplorerApp {
         };
         self.search_query.clear();
         self.active_kind_filter = None;
+        self.preview_show_insights = true;
         self.selected_path = None;
         self.selected_paths.clear();
         self.selection_anchor = None;
@@ -1878,6 +1891,8 @@ impl FastExplorerApp {
                                 self.select_single(next_p);
                             }
                         }
+                        self.deep_insights_cache.remove(&self.current_path);
+                        self.last_deep_insights_req = None;
                         self.silent_refresh();
                         if self.split_enabled {
                             self.swap_split_pane();
@@ -1885,6 +1900,11 @@ impl FastExplorerApp {
                             self.swap_split_pane();
                         }
                         self.recompute_compare_maps();
+                    }
+                }
+                UpdateEvent::DeepInsightsUpdate { seq, path, data } => {
+                    if seq == self.deep_insights_seq.load(Ordering::Relaxed) || data.done {
+                        self.deep_insights_cache.insert(path, data);
                     }
                 }
             }
@@ -2002,6 +2022,42 @@ impl FastExplorerApp {
         self.textures.get(&key).map(|t| (t.id(), t.size_vec2()))
     }
 
+    fn ensure_deep_insights_requested(&mut self, ctx: &egui::Context) {
+        if !self.show_preview_pane
+            || is_home_path(&self.current_path)
+            || self.is_searching()
+        {
+            return;
+        }
+        let target = self.current_path.clone();
+        if self.last_deep_insights_req.as_ref() == Some(&target) {
+            return;
+        }
+        self.last_deep_insights_req = Some(target.clone());
+        if self
+            .deep_insights_cache
+            .get(&target)
+            .map(|d| d.done)
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let seq = self.deep_insights_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let active_seq = Arc::clone(&self.deep_insights_seq);
+        let tx = self.update_tx.clone();
+        let ctx_c = ctx.clone();
+        std::thread::spawn(move || {
+            scan_folder_deep_progressive(&target, seq, &active_seq, |data| {
+                let _ = tx.send(UpdateEvent::DeepInsightsUpdate {
+                    seq,
+                    path: target.clone(),
+                    data,
+                });
+                ctx_c.request_repaint();
+            });
+        });
+    }
+
     fn select_single(&mut self, path: PathBuf) {
         self.selected_paths.clear();
         self.selected_paths.insert(path.clone());
@@ -2010,6 +2066,7 @@ impl FastExplorerApp {
         }
         self.selected_path = Some(path.clone());
         self.selection_anchor = Some(path);
+        self.preview_show_insights = false;
     }
 
     fn select_all(&mut self) {
@@ -5876,14 +5933,41 @@ impl FastExplorerApp {
                 let show_insights = !on_home
                     && (self.preview_show_insights || self.selected_path.is_none());
                 if show_insights {
-                    let insights = analyze_folder(&self.all_entries);
-                    let folder_name = self
-                        .current_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|s| s.to_string())
-                        .unwrap_or_else(|| self.current_path.display().to_string());
-                    let mut trash_targets: Option<Vec<PathBuf>> = None;
+                    self.ensure_deep_insights_requested(ctx);
+                    let shallow = analyze_folder(&self.all_entries);
+                    let deep_opt = self.deep_insights_cache.get(&self.current_path).cloned();
+                    let (total_bytes, folder_count, file_count, kinds_list, scanning) =
+                        if let Some(deep) = deep_opt {
+                            (
+                                deep.total_bytes,
+                                deep.total_folders,
+                                deep.total_files,
+                                deep.kinds,
+                                !deep.done,
+                            )
+                        } else {
+                            (
+                                shallow.total_bytes,
+                                shallow.folder_count,
+                                shallow.loose_file_count,
+                                shallow.kinds.clone(),
+                                true,
+                            )
+                        };
+
+                    let folder_name = if self.current_path.parent().is_none() {
+                        self.drives
+                            .iter()
+                            .find(|d| d.path == self.current_path)
+                            .map(|d| d.label.clone())
+                            .unwrap_or_else(|| self.current_path.display().to_string())
+                    } else {
+                        self.current_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| self.current_path.display().to_string())
+                    };
                     let mut open_tidy = false;
                     let mut do_undo = false;
                     let mut jump_kind: Option<FileKind> = None;
@@ -5891,16 +5975,22 @@ impl FastExplorerApp {
                     egui::ScrollArea::vertical()
                         .id_salt("preview_insights_scroll")
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(&folder_name)
-                                    .size(16.0)
-                                    .strong()
-                                    .color(th.text_primary),
-                            );
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&folder_name)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(th.text_primary),
+                                );
+                                if scanning {
+                                    ui.add_space(4.0);
+                                    ui.spinner();
+                                }
+                            });
                             ui.add_space(2.0);
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(format_size(insights.total_bytes))
+                                    RichText::new(format_size(total_bytes))
                                         .size(22.0)
                                         .strong()
                                         .color(th.text_primary),
@@ -5913,8 +6003,8 @@ impl FastExplorerApp {
                             });
                             ui.label(
                                 RichText::new(format!(
-                                    "{} folders · {} loose files",
-                                    insights.folder_count, insights.loose_file_count
+                                    "{} folders · {} files",
+                                    folder_count, file_count
                                 ))
                                 .size(11.5)
                                 .color(th.text_secondary),
@@ -5928,20 +6018,24 @@ impl FastExplorerApp {
                             );
                             ui.add_space(6.0);
 
-                            if insights.kinds.is_empty() {
+                            if kinds_list.is_empty() {
                                 ui.label(
-                                    RichText::new("Belum ada file lepas di folder ini.")
-                                        .size(12.0)
-                                        .color(th.text_secondary),
+                                    RichText::new(if scanning {
+                                        "Memindai isi folder & subfolder..."
+                                    } else {
+                                        "Belum ada file di folder ini."
+                                    })
+                                    .size(12.0)
+                                    .color(th.text_secondary),
                                 );
                             } else {
-                                let max_bytes = insights.total_bytes.max(1) as f32;
+                                let max_bytes = total_bytes.max(1) as f32;
                                 let bar_track = if th.light {
                                     Color32::from_rgba_unmultiplied(210, 218, 230, 180)
                                 } else {
                                     Color32::from_rgba_unmultiplied(64, 68, 82, 180)
                                 };
-                                for ks in insights.kinds.iter().take(6) {
+                                for ks in &kinds_list {
                                     let row_w = ui.available_width().max(160.0);
                                     let (rect, resp) = ui.allocate_exact_size(
                                         Vec2::new(row_w, 30.0),
@@ -5963,7 +6057,7 @@ impl FastExplorerApp {
                                     ui.painter().text(
                                         egui::pos2(rect.left() + 17.0, rect.top() + 9.0),
                                         egui::Align2::LEFT_CENTER,
-                                        ks.kind.label(),
+                                        format!("{} ({})", ks.kind.label(), ks.count),
                                         egui::FontId::proportional(12.5),
                                         th.text_primary,
                                     );
@@ -5992,94 +6086,36 @@ impl FastExplorerApp {
                                 }
                             }
 
-                            if !insights.suggestions.is_empty() {
-                                ui.add_space(10.0);
-                                ui.label(
-                                    RichText::new("SUGGESTIONS")
-                                        .size(10.5)
-                                        .strong()
-                                        .color(th.text_secondary),
-                                );
-                                ui.add_space(6.0);
-                                let card_bg = if th.light {
-                                    Color32::from_rgba_unmultiplied(240, 244, 250, 230)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(46, 48, 58, 220)
-                                };
-                                let card_stroke = if th.light {
-                                    Color32::from_rgba_unmultiplied(200, 210, 225, 190)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 24)
-                                };
-                                for sug in &insights.suggestions {
-                                    egui::Frame::none()
-                                        .fill(card_bg)
-                                        .stroke(Stroke::new(1.0_f32, card_stroke))
-                                        .rounding(Rounding::same(10.0))
-                                        .inner_margin(egui::Margin::same(10.0))
-                                        .show(ui, |ui| {
-                                            ui.label(
-                                                RichText::new(&sug.title)
-                                                    .size(12.5)
-                                                    .strong()
-                                                    .color(th.text_primary),
-                                            );
-                                            ui.add_space(2.0);
-                                            ui.label(
-                                                RichText::new(&sug.subtitle)
-                                                    .size(11.0)
-                                                    .color(th.text_secondary),
-                                            );
-                                            ui.add_space(7.0);
-                                            let trash_btn = egui::Button::new(
-                                                RichText::new("Move to Trash...")
-                                                    .size(11.5)
-                                                    .strong()
-                                                    .color(th.text_primary),
-                                            )
-                                            .fill(if th.light {
-                                                Color32::from_rgb(226, 232, 240)
-                                            } else {
-                                                Color32::from_rgb(68, 70, 82)
-                                            })
-                                            .rounding(Rounding::same(7.0));
-                                            if ui.add(trash_btn).clicked() {
-                                                trash_targets = Some(sug.paths.clone());
-                                            }
-                                        });
-                                    ui.add_space(8.0);
-                                }
-                            }
-
-                            if insights.active_downloads > 0 {
+                            if shallow.active_downloads > 0 {
                                 ui.add_space(4.0);
                                 ui.label(
                                     RichText::new(format!(
                                         "⏳ {} file sedang diunduh — tidak disentuh Tidy",
-                                        insights.active_downloads
+                                        shallow.active_downloads
                                     ))
                                     .size(11.0)
                                     .color(th.text_secondary),
                                 );
                             }
 
-                            ui.add_space(12.0);
-                            let tidy_enabled = insights.loose_file_count > insights.active_downloads;
-                            let tidy_btn = egui::Button::new(
-                                RichText::new(format!("✨ Tidy {}...", truncate_chars(&folder_name, 16)))
+                            let tidy_enabled = shallow.loose_file_count > shallow.active_downloads;
+                            if tidy_enabled {
+                                ui.add_space(12.0);
+                                let tidy_btn = egui::Button::new(
+                                    RichText::new(format!(
+                                        "✨ Tidy {}...",
+                                        truncate_chars(&folder_name, 16)
+                                    ))
                                     .size(13.0)
                                     .strong()
                                     .color(Color32::WHITE),
-                            )
-                            .fill(if tidy_enabled {
-                                Color32::from_rgb(122, 108, 246)
-                            } else {
-                                Color32::from_rgb(100, 100, 115)
-                            })
-                            .min_size(Vec2::new(ui.available_width(), 34.0))
-                            .rounding(Rounding::same(9.0));
-                            if ui.add_enabled(tidy_enabled, tidy_btn).clicked() {
-                                open_tidy = true;
+                                )
+                                .fill(Color32::from_rgb(122, 108, 246))
+                                .min_size(Vec2::new(ui.available_width(), 34.0))
+                                .rounding(Rounding::same(9.0));
+                                if ui.add(tidy_btn).clicked() {
+                                    open_tidy = true;
+                                }
                             }
 
                             if let Some((undo_dir, moves)) = &self.last_tidy_undo {
@@ -6106,9 +6142,6 @@ impl FastExplorerApp {
                         self.save_current_folder_pref();
                         self.rebuild_display_rows();
                     }
-                    if let Some(paths) = trash_targets {
-                        self.move_paths_to_trash_async(ctx, paths);
-                    }
                     if open_tidy {
                         let (plan, skipped) =
                             build_tidy_plan(&self.current_path, &self.all_entries);
@@ -6117,6 +6150,8 @@ impl FastExplorerApp {
                     if do_undo {
                         if let Some((_, moves)) = self.last_tidy_undo.take() {
                             let restored = undo_tidy_moves(&moves);
+                            self.deep_insights_cache.remove(&self.current_path);
+                            self.last_deep_insights_req = None;
                             self.update_status = Some((
                                 format!("↺ Undo Tidy: {restored} file dikembalikan."),
                                 Instant::now(),

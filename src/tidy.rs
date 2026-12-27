@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::Color32;
 
@@ -118,6 +119,105 @@ pub struct TidySuggestion {
     pub title: String,
     pub subtitle: String,
     pub paths: Vec<PathBuf>,
+}
+
+#[derive(Clone, Default)]
+pub struct DeepFolderInsights {
+    pub total_folders: usize,
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub kinds: Vec<KindSummary>,
+    pub done: bool,
+}
+
+fn build_kind_summaries(by_kind: &HashMap<FileKind, (usize, u64)>) -> Vec<KindSummary> {
+    let mut kinds: Vec<KindSummary> = by_kind
+        .iter()
+        .map(|(&kind, &(count, bytes))| KindSummary { kind, count, bytes })
+        .collect();
+    kinds.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| b.count.cmp(&a.count)));
+    kinds
+}
+
+/// Recursively walks an entire drive or folder tree on a background thread,
+/// streaming progressive per-kind storage breakdowns without blocking the UI.
+pub fn scan_folder_deep_progressive(
+    root: &Path,
+    seq: u64,
+    active_seq: &AtomicU64,
+    mut on_progress: impl FnMut(DeepFolderInsights),
+) {
+    let mut stack = vec![root.to_path_buf()];
+    let mut total_folders = 0usize;
+    let mut total_files = 0usize;
+    let mut total_bytes = 0u64;
+    let mut by_kind: HashMap<FileKind, (usize, u64)> = HashMap::new();
+    let mut last_emit = Instant::now();
+    let mut visited_entries = 0usize;
+
+    while let Some(dir) = stack.pop() {
+        if active_seq.load(Ordering::Relaxed) != seq {
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            visited_entries += 1;
+            if visited_entries & 511 == 0 {
+                if active_seq.load(Ordering::Relaxed) != seq {
+                    return;
+                }
+                if last_emit.elapsed() >= Duration::from_millis(140) {
+                    last_emit = Instant::now();
+                    on_progress(DeepFolderInsights {
+                        total_folders,
+                        total_files,
+                        total_bytes,
+                        kinds: build_kind_summaries(&by_kind),
+                        done: false,
+                    });
+                }
+            }
+
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    if name.eq_ignore_ascii_case("$RECYCLE.BIN")
+                        || name.eq_ignore_ascii_case("System Volume Information")
+                    {
+                        continue;
+                    }
+                }
+                total_folders += 1;
+                stack.push(path);
+            } else if ft.is_file() {
+                let sz = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                total_files += 1;
+                total_bytes = total_bytes.saturating_add(sz);
+                let kind = classify_file(&path);
+                let slot = by_kind.entry(kind).or_insert((0, 0));
+                slot.0 += 1;
+                slot.1 = slot.1.saturating_add(sz);
+            }
+        }
+    }
+
+    if active_seq.load(Ordering::Relaxed) == seq {
+        on_progress(DeepFolderInsights {
+            total_folders,
+            total_files,
+            total_bytes,
+            kinds: build_kind_summaries(&by_kind),
+            done: true,
+        });
+    }
 }
 
 #[derive(Clone, Default)]
