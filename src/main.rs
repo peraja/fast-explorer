@@ -3641,7 +3641,9 @@ impl FastExplorerApp {
                         self.render_home_dashboard(ui);
                         return;
                     }
-                    if self.group_by == GroupBy::Type && !self.is_searching() {
+                    if (self.group_by == GroupBy::Type || self.active_kind_filter.is_some())
+                        && !self.is_searching()
+                    {
                         self.render_by_kind_view(ui);
                         return;
                     }
@@ -6192,10 +6194,10 @@ impl FastExplorerApp {
                         });
 
                     if let Some(k) = jump_kind {
-                        self.group_by = GroupBy::Type;
                         self.active_kind_filter = Some(k);
-                        self.save_current_folder_pref();
-                        self.rebuild_display_rows();
+                        self.selected_path = None;
+                        self.selected_paths.clear();
+                        self.selection_anchor = None;
                     }
                     if open_tidy {
                         let (plan, skipped) =
