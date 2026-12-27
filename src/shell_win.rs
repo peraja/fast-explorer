@@ -1374,8 +1374,15 @@ const WIN_E_CLSID_SUBKEY: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 const WIN_E_CMD_SUBKEY: &str =
     r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command";
-const LEGACY_FOLDER_CMD_SUBKEY: &str = r"Software\Classes\Folder\shell\open\command";
-const LEGACY_FOLDER_SUBKEY: &str = r"Software\Classes\Folder";
+const DIR_SHELL_SUBKEY: &str = r"Software\Classes\Directory\shell";
+const DIR_OPEN_SUBKEY: &str = r"Software\Classes\Directory\shell\open";
+const DIR_OPEN_CMD_SUBKEY: &str = r"Software\Classes\Directory\shell\open\command";
+const FOLDER_SHELL_SUBKEY: &str = r"Software\Classes\Folder\shell";
+const FOLDER_OPEN_SUBKEY: &str = r"Software\Classes\Folder\shell\open";
+const FOLDER_OPEN_CMD_SUBKEY: &str = r"Software\Classes\Folder\shell\open\command";
+const DRIVE_SHELL_SUBKEY: &str = r"Software\Classes\Drive\shell";
+const DRIVE_OPEN_SUBKEY: &str = r"Software\Classes\Drive\shell\open";
+const DRIVE_OPEN_CMD_SUBKEY: &str = r"Software\Classes\Drive\shell\open\command";
 const UNINSTALL_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\FastExplorer";
 
@@ -1428,17 +1435,61 @@ fn reg_read_default_sz(subkey_str: &str) -> Option<String> {
     result
 }
 
-/// Remove legacy HKCU\Software\Classes\Folder override ONLY if it points to fast-explorer.exe,
-/// preventing conflicts with Windows Shell / Windhawk / Lively Wallpaper.
-pub fn cleanup_legacy_folder_override() {
-    if let Some(cmd) = reg_read_default_sz(LEGACY_FOLDER_CMD_SUBKEY) {
+fn register_shell_open_verb(shell_key: &str, cmd_key: &str, cmd_val: &str) {
+    let ws = to_wide_str(shell_key);
+    let mut sh = HKEY::default();
+    if unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(ws.as_ptr()), &mut sh).is_ok() } {
+        let _ = reg_set_sz(sh, None, "open");
+        unsafe {
+            let _ = RegCloseKey(sh);
+        }
+    }
+    let wc = to_wide_str(cmd_key);
+    let mut ch = HKEY::default();
+    if unsafe { RegCreateKeyW(HKEY_CURRENT_USER, PCWSTR(wc.as_ptr()), &mut ch).is_ok() } {
+        let _ = reg_set_sz(ch, None, cmd_val);
+        let _ = reg_set_sz(ch, Some("DelegateExecute"), "");
+        unsafe {
+            let _ = RegCloseKey(ch);
+        }
+    }
+}
+
+fn unregister_shell_open_verb(shell_key: &str, open_key: &str, cmd_key: &str) {
+    if let Some(cmd) = reg_read_default_sz(cmd_key) {
         if cmd.to_ascii_lowercase().contains("fast-explorer.exe") {
-            let key = to_wide_str(LEGACY_FOLDER_SUBKEY);
+            let wo = to_wide_str(open_key);
             unsafe {
-                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()));
+                let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(wo.as_ptr()));
+            }
+            if reg_read_default_sz(shell_key).as_deref() == Some("open") {
+                let ws = to_wide_str(shell_key);
+                let mut sh = HKEY::default();
+                if unsafe {
+                    RegOpenKeyExW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(ws.as_ptr()),
+                        0,
+                        windows::Win32::System::Registry::KEY_SET_VALUE,
+                        &mut sh,
+                    )
+                    .is_ok()
+                } {
+                    let _ = reg_set_sz(sh, None, "");
+                    unsafe {
+                        let _ = RegCloseKey(sh);
+                    }
+                }
             }
         }
     }
+}
+
+/// Kept for backward compatibility; safe per-verb handlers are now managed cleanly.
+pub fn cleanup_legacy_folder_override() {}
+
+pub fn passthrough_to_windows_explorer_arg(arg: &str) {
+    let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
 }
 
 fn local_managed_exe_path() -> Option<PathBuf> {
@@ -1503,6 +1554,7 @@ pub fn enable_win_e_handler() -> Result<(), String> {
 
     let exe_str = target_exe.display().to_string();
     let cmd_val = format!("\"{exe_str}\"");
+    let folder_cmd_val = format!("\"{exe_str}\" \"%1\"");
     let subkey = to_wide_str(WIN_E_CMD_SUBKEY);
     let mut hkey = HKEY::default();
     unsafe {
@@ -1518,6 +1570,12 @@ pub fn enable_win_e_handler() -> Result<(), String> {
     if !ok1 || !ok2 {
         return Err("Gagal menulis pengaturan Win+E.".to_string());
     }
+
+    // Also route "Open folder" / "Show in folder" from browsers (Chrome/Edge/etc.),
+    // Download managers, and drives straight to Fast Explorer (only touching \shell\open).
+    register_shell_open_verb(DIR_SHELL_SUBKEY, DIR_OPEN_CMD_SUBKEY, &folder_cmd_val);
+    register_shell_open_verb(FOLDER_SHELL_SUBKEY, FOLDER_OPEN_CMD_SUBKEY, &folder_cmd_val);
+    register_shell_open_verb(DRIVE_SHELL_SUBKEY, DRIVE_OPEN_CMD_SUBKEY, &folder_cmd_val);
 
     // Register a clean per-user entry in Windows Installed Apps so everyday users can uninstall in 1 click
     let uninst_key = to_wide_str(UNINSTALL_SUBKEY);
@@ -1550,9 +1608,16 @@ pub fn sync_win_e_copy_if_enabled() {
     let Some(target_exe) = local_managed_exe_path() else {
         return;
     };
-    // Self-heal registry if it still points to a non-managed path (e.g. Downloads or target\release)
+    // Self-heal registry if it still points to a non-managed path or is missing Directory/Folder open handlers
     let expected_cmd = format!("\"{}\"", target_exe.display());
-    if reg_read_default_sz(WIN_E_CMD_SUBKEY).as_deref() != Some(expected_cmd.as_str()) {
+    let expected_folder_cmd = format!("\"{}\" \"%1\"", target_exe.display());
+    if reg_read_default_sz(WIN_E_CMD_SUBKEY).as_deref() != Some(expected_cmd.as_str())
+        || reg_read_default_sz(DIR_OPEN_CMD_SUBKEY).as_deref() != Some(expected_folder_cmd.as_str())
+        || reg_read_default_sz(FOLDER_OPEN_CMD_SUBKEY).as_deref()
+            != Some(expected_folder_cmd.as_str())
+        || reg_read_default_sz(DRIVE_OPEN_CMD_SUBKEY).as_deref()
+            != Some(expected_folder_cmd.as_str())
+    {
         let _ = enable_win_e_handler();
         return;
     }
@@ -1576,7 +1641,9 @@ pub fn sync_win_e_copy_if_enabled() {
 }
 
 pub fn disable_win_e_handler() {
-    cleanup_legacy_folder_override();
+    unregister_shell_open_verb(DIR_SHELL_SUBKEY, DIR_OPEN_SUBKEY, DIR_OPEN_CMD_SUBKEY);
+    unregister_shell_open_verb(FOLDER_SHELL_SUBKEY, FOLDER_OPEN_SUBKEY, FOLDER_OPEN_CMD_SUBKEY);
+    unregister_shell_open_verb(DRIVE_SHELL_SUBKEY, DRIVE_OPEN_SUBKEY, DRIVE_OPEN_CMD_SUBKEY);
     let clsid_key = to_wide_str(WIN_E_CLSID_SUBKEY);
     let uninst_key = to_wide_str(UNINSTALL_SUBKEY);
     unsafe {
