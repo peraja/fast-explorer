@@ -4420,22 +4420,94 @@ impl FastExplorerApp {
                                         .layout(egui::Layout::top_down(egui::Align::Min)),
                                 );
                                 q_ui.set_clip_rect(ui.clip_rect().intersect(list_r));
-                                q_ui.spacing_mut().item_spacing.y = 7.0;
+                                q_ui.spacing_mut().item_spacing.y = 4.0;
+                                let qa_row = |ui: &mut egui::Ui,
+                                              text: &str,
+                                              right_hint: Option<&str>,
+                                              accent: Color32,
+                                              default_col: Color32|
+                                 -> egui::Response {
+                                    let rw = ui.available_width().max(80.0);
+                                    let (rr, resp) = ui.allocate_exact_size(
+                                        Vec2::new(rw, 24.0),
+                                        Sense::click(),
+                                    );
+                                    let resp =
+                                        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let hovered = resp.hovered();
+                                    if hovered {
+                                        let bg = if th.light {
+                                            Color32::from_rgba_unmultiplied(
+                                                accent.r(),
+                                                accent.g(),
+                                                accent.b(),
+                                                30,
+                                            )
+                                        } else {
+                                            Color32::from_rgba_unmultiplied(
+                                                accent.r(),
+                                                accent.g(),
+                                                accent.b(),
+                                                42,
+                                            )
+                                        };
+                                        ui.painter().rect_filled(rr, Rounding::same(7.0), bg);
+                                        let bar = egui::Rect::from_min_size(
+                                            egui::pos2(rr.left() + 2.0, rr.top() + 5.0),
+                                            Vec2::new(3.0, rr.height() - 10.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            bar,
+                                            Rounding::same(1.5),
+                                            accent,
+                                        );
+                                    }
+                                    let tc = if hovered {
+                                        th.text_primary
+                                    } else {
+                                        default_col
+                                    };
+                                    let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rr));
+                                    let left_pad = if hovered { 10.0 } else { 4.0 };
+                                    p.text(
+                                        egui::pos2(rr.left() + left_pad, rr.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        text,
+                                        egui::FontId::proportional(12.0),
+                                        tc,
+                                    );
+                                    if hovered {
+                                        p.text(
+                                            egui::pos2(rr.right() - 6.0, rr.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            "›",
+                                            egui::FontId::proportional(13.5),
+                                            accent,
+                                        );
+                                    } else if let Some(hint) = right_hint {
+                                        p.text(
+                                            egui::pos2(rr.right() - 4.0, rr.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            hint,
+                                            egui::FontId::proportional(10.5),
+                                            th.text_muted,
+                                        );
+                                    }
+                                    resp
+                                };
+
                                 let mut shown = 0;
                                 for (wi, ws) in ws_list.iter().take(2).enumerate() {
-                                    let resp = q_ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(format!("◫  {}", ws.name))
-                                                    .size(12.5)
-                                                    .color(th.text_primary),
-                                            )
-                                            .truncate()
-                                            .selectable(false)
-                                            .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if resp.clicked() {
+                                    let lbl = format!("◫  {}", truncate_chars(&ws.name, 18));
+                                    if qa_row(
+                                        &mut q_ui,
+                                        &lbl,
+                                        None,
+                                        Color32::from_rgb(122, 134, 248),
+                                        th.text_primary,
+                                    )
+                                    .clicked()
+                                    {
                                         open_ws_idx = Some(wi);
                                     }
                                     shown += 1;
@@ -4445,19 +4517,16 @@ impl FastExplorerApp {
                                         .file_name()
                                         .map(|n| n.to_string_lossy().into_owned())
                                         .unwrap_or_else(|| pin.display().to_string());
-                                    let resp = q_ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(format!("📌  {name}"))
-                                                    .size(12.5)
-                                                    .color(th.text_primary),
-                                            )
-                                            .truncate()
-                                            .selectable(false)
-                                            .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if resp.clicked() {
+                                    let lbl = format!("📌  {}", truncate_chars(&name, 18));
+                                    if qa_row(
+                                        &mut q_ui,
+                                        &lbl,
+                                        None,
+                                        Color32::from_rgb(238, 168, 46),
+                                        th.text_primary,
+                                    )
+                                    .clicked()
+                                    {
                                         nav_target = Some(pin.clone());
                                     }
                                     shown += 1;
@@ -4466,23 +4535,17 @@ impl FastExplorerApp {
                                     if shown >= 4 {
                                         break;
                                     }
-                                    let resp = q_ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(format!(
-                                                    "💾  {}  ({})",
-                                                    drv.label,
-                                                    format_drive_gb(drv.free_bytes)
-                                                ))
-                                                .size(12.0)
-                                                .color(th.text_secondary),
-                                            )
-                                            .truncate()
-                                            .selectable(false)
-                                            .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if resp.clicked() {
+                                    let lbl = format!("💾  {}", truncate_chars(&drv.label, 12));
+                                    let free_hint = format_drive_gb(drv.free_bytes);
+                                    if qa_row(
+                                        &mut q_ui,
+                                        &lbl,
+                                        Some(&free_hint),
+                                        Color32::from_rgb(56, 152, 245),
+                                        th.text_secondary,
+                                    )
+                                    .clicked()
+                                    {
                                         nav_target = Some(drv.path.clone());
                                     }
                                     shown += 1;
