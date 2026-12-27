@@ -61,7 +61,36 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn folder_style_for_name(name: &str) -> (Color32, Color32, &'static str) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderIconKind {
+    Folder,
+    Video,
+    Image,
+    Pdf,
+    Document,
+    Installer,
+    Archive,
+    Audio,
+    Code,
+    Other,
+}
+
+impl From<FileKind> for FolderIconKind {
+    fn from(k: FileKind) -> Self {
+        match k {
+            FileKind::Videos => FolderIconKind::Video,
+            FileKind::Images => FolderIconKind::Image,
+            FileKind::Pdfs => FolderIconKind::Pdf,
+            FileKind::Documents => FolderIconKind::Document,
+            FileKind::Installers => FolderIconKind::Installer,
+            FileKind::Archives => FolderIconKind::Archive,
+            FileKind::Audio => FolderIconKind::Audio,
+            FileKind::Other => FolderIconKind::Other,
+        }
+    }
+}
+
+fn folder_style_for_name(name: &str) -> (Color32, Color32, FolderIconKind) {
     let lower = name.to_ascii_lowercase();
     if lower.contains("video")
         || lower.contains("movie")
@@ -69,7 +98,7 @@ fn folder_style_for_name(name: &str) -> (Color32, Color32, &'static str) {
         || lower.contains("rekam")
         || lower.contains("clip")
     {
-        (Color32::from_rgb(13, 122, 138), Color32::from_rgb(38, 168, 184), "🎬")
+        (Color32::from_rgb(10, 120, 136), Color32::from_rgb(24, 158, 174), FolderIconKind::Video)
     } else if lower.contains("gambar")
         || lower.contains("image")
         || lower.contains("photo")
@@ -80,14 +109,14 @@ fn folder_style_for_name(name: &str) -> (Color32, Color32, &'static str) {
         || lower.contains("desain")
         || lower.contains("design")
     {
-        (Color32::from_rgb(204, 110, 14), Color32::from_rgb(236, 150, 38), "🖼")
+        (Color32::from_rgb(206, 108, 10), Color32::from_rgb(232, 140, 26), FolderIconKind::Image)
     } else if lower.contains("pdf")
         || lower.contains("invoice")
         || lower.contains("receipt")
         || lower.contains("faktur")
         || lower.contains("nota")
     {
-        (Color32::from_rgb(184, 45, 45), Color32::from_rgb(223, 75, 75), "📄")
+        (Color32::from_rgb(186, 42, 42), Color32::from_rgb(218, 66, 66), FolderIconKind::Pdf)
     } else if lower.contains("doc")
         || lower.contains("surat")
         || lower.contains("kantor")
@@ -95,19 +124,19 @@ fn folder_style_for_name(name: &str) -> (Color32, Color32, &'static str) {
         || lower.contains("work")
         || lower.contains("laporan")
     {
-        (Color32::from_rgb(28, 106, 212), Color32::from_rgb(63, 142, 247), "📝")
+        (Color32::from_rgb(24, 102, 210), Color32::from_rgb(48, 132, 240), FolderIconKind::Document)
     } else if lower.contains("music")
         || lower.contains("audio")
         || lower.contains("lagu")
         || lower.contains("sound")
     {
-        (Color32::from_rgb(189, 63, 127), Color32::from_rgb(226, 100, 164), "🎵")
+        (Color32::from_rgb(184, 56, 122), Color32::from_rgb(220, 92, 158), FolderIconKind::Audio)
     } else if lower.contains("archive")
         || lower.contains("backup")
         || lower.contains("zip")
         || lower.contains("old")
     {
-        (Color32::from_rgb(106, 79, 216), Color32::from_rgb(139, 116, 242), "🗜")
+        (Color32::from_rgb(98, 72, 218), Color32::from_rgb(126, 104, 242), FolderIconKind::Archive)
     } else if lower.contains("game")
         || lower.contains("xbox")
         || lower.contains("setup")
@@ -115,16 +144,123 @@ fn folder_style_for_name(name: &str) -> (Color32, Color32, &'static str) {
         || lower.contains("app")
         || lower.contains("program")
     {
-        (Color32::from_rgb(86, 96, 110), Color32::from_rgb(132, 144, 158), "📦")
+        (Color32::from_rgb(76, 86, 100), Color32::from_rgb(112, 124, 140), FolderIconKind::Installer)
     } else if lower.contains("code")
         || lower.contains("dev")
         || lower.contains("project")
         || lower.contains("mastah")
         || lower.contains("repo")
     {
-        (Color32::from_rgb(22, 138, 104), Color32::from_rgb(46, 178, 138), "💻")
+        (Color32::from_rgb(20, 136, 102), Color32::from_rgb(38, 170, 132), FolderIconKind::Code)
     } else {
-        (Color32::from_rgb(84, 78, 218), Color32::from_rgb(116, 110, 242), "📁")
+        (Color32::from_rgb(94, 82, 232), Color32::from_rgb(122, 110, 248), FolderIconKind::Folder)
+    }
+}
+
+fn lerp_rgb(a: Color32, b: Color32, t: f32, alpha: u8) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let r = (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8;
+    let g = (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8;
+    let bl = (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(r, g, bl, alpha)
+}
+
+fn draw_folder_vector_icon(p: &egui::Painter, c: egui::Pos2, kind: FolderIconKind) {
+    let fg = Color32::from_rgba_unmultiplied(255, 255, 255, 228);
+    let st = Stroke::new(1.7_f32, fg);
+    match kind {
+        FolderIconKind::Video => {
+            let r = egui::Rect::from_center_size(c, Vec2::new(24.0, 19.0));
+            p.rect_stroke(r, Rounding::same(3.0), st);
+            p.line_segment([egui::pos2(r.left() + 5.0, r.top()), egui::pos2(r.left() + 5.0, r.bottom())], st);
+            p.line_segment([egui::pos2(r.right() - 5.0, r.top()), egui::pos2(r.right() - 5.0, r.bottom())], st);
+            for dy in [-5.0_f32, 0.0, 5.0] {
+                p.line_segment([egui::pos2(r.left(), c.y + dy), egui::pos2(r.left() + 5.0, c.y + dy)], st);
+                p.line_segment([egui::pos2(r.right() - 5.0, c.y + dy), egui::pos2(r.right(), c.y + dy)], st);
+            }
+        }
+        FolderIconKind::Image => {
+            let r = egui::Rect::from_center_size(c, Vec2::new(24.0, 19.0));
+            p.rect_stroke(r, Rounding::same(3.0), st);
+            p.circle_filled(egui::pos2(r.left() + 6.5, r.top() + 6.0), 2.1, fg);
+            p.line_segment([egui::pos2(r.left() + 3.0, r.bottom() - 3.0), egui::pos2(r.left() + 10.0, r.center().y + 1.0)], st);
+            p.line_segment([egui::pos2(r.left() + 10.0, r.center().y + 1.0), egui::pos2(r.left() + 14.0, r.bottom() - 5.0)], st);
+            p.line_segment([egui::pos2(r.left() + 13.0, r.bottom() - 4.0), egui::pos2(r.right() - 6.0, r.center().y - 1.0)], st);
+            p.line_segment([egui::pos2(r.right() - 6.0, r.center().y - 1.0), egui::pos2(r.right() - 2.5, r.bottom() - 3.0)], st);
+        }
+        FolderIconKind::Pdf => {
+            let r = egui::Rect::from_center_size(c, Vec2::new(19.0, 23.0));
+            p.rect_stroke(r, Rounding::same(3.0), st);
+            let hdr = egui::Rect::from_min_max(
+                egui::pos2(r.left() + 3.0, r.top() + 3.5),
+                egui::pos2(r.right() - 3.0, r.top() + 9.0),
+            );
+            p.rect_filled(hdr, Rounding::same(1.5), Color32::from_rgba_unmultiplied(255, 255, 255, 190));
+            p.line_segment([egui::pos2(r.left() + 4.0, r.top() + 13.5), egui::pos2(r.right() - 4.0, r.top() + 13.5)], st);
+            p.line_segment([egui::pos2(r.left() + 4.0, r.top() + 17.5), egui::pos2(r.right() - 7.0, r.top() + 17.5)], st);
+        }
+        FolderIconKind::Document => {
+            let r = egui::Rect::from_center_size(c, Vec2::new(19.0, 23.0));
+            p.rect_stroke(r, Rounding::same(3.0), st);
+            p.line_segment([egui::pos2(r.left() + 4.0, r.top() + 7.0), egui::pos2(r.right() - 4.0, r.top() + 7.0)], st);
+            p.line_segment([egui::pos2(r.left() + 4.0, r.top() + 11.5), egui::pos2(r.right() - 4.0, r.top() + 11.5)], st);
+            p.line_segment([egui::pos2(r.left() + 4.0, r.top() + 16.0), egui::pos2(r.right() - 7.0, r.top() + 16.0)], st);
+        }
+        FolderIconKind::Installer => {
+            let s = 11.0_f32;
+            let top = egui::pos2(c.x, c.y - s);
+            let tr = egui::pos2(c.x + s * 0.88, c.y - s * 0.48);
+            let br = egui::pos2(c.x + s * 0.88, c.y + s * 0.48);
+            let bot = egui::pos2(c.x, c.y + s);
+            let bl = egui::pos2(c.x - s * 0.88, c.y + s * 0.48);
+            let tl = egui::pos2(c.x - s * 0.88, c.y - s * 0.48);
+            p.add(egui::Shape::closed_line(vec![top, tr, br, bot, bl, tl], st));
+            p.line_segment([tl, c], st);
+            p.line_segment([tr, c], st);
+            p.line_segment([c, bot], st);
+        }
+        FolderIconKind::Archive => {
+            let lid = egui::Rect::from_center_size(egui::pos2(c.x, c.y - 7.5), Vec2::new(23.0, 6.0));
+            let box_r = egui::Rect::from_center_size(egui::pos2(c.x, c.y + 3.0), Vec2::new(19.0, 15.0));
+            p.rect_stroke(lid, Rounding::same(2.0), st);
+            p.rect_stroke(box_r, Rounding::same(2.5), st);
+            p.line_segment([egui::pos2(c.x - 4.0, c.y + 1.0), egui::pos2(c.x + 4.0, c.y + 1.0)], st);
+        }
+        FolderIconKind::Audio => {
+            p.circle_filled(egui::pos2(c.x - 6.0, c.y + 6.5), 3.3, fg);
+            p.circle_filled(egui::pos2(c.x + 5.5, c.y + 4.5), 3.3, fg);
+            p.line_segment([egui::pos2(c.x - 3.0, c.y + 6.0), egui::pos2(c.x - 3.0, c.y - 8.0)], st);
+            p.line_segment([egui::pos2(c.x + 8.5, c.y + 4.0), egui::pos2(c.x + 8.5, c.y - 10.0)], st);
+            p.line_segment([egui::pos2(c.x - 3.0, c.y - 8.0), egui::pos2(c.x + 8.5, c.y - 10.0)], Stroke::new(2.4_f32, fg));
+        }
+        FolderIconKind::Code => {
+            p.line_segment([egui::pos2(c.x - 5.0, c.y - 6.0), egui::pos2(c.x - 10.5, c.y)], st);
+            p.line_segment([egui::pos2(c.x - 10.5, c.y), egui::pos2(c.x - 5.0, c.y + 6.0)], st);
+            p.line_segment([egui::pos2(c.x + 5.0, c.y - 6.0), egui::pos2(c.x + 10.5, c.y)], st);
+            p.line_segment([egui::pos2(c.x + 10.5, c.y), egui::pos2(c.x + 5.0, c.y + 6.0)], st);
+            p.line_segment([egui::pos2(c.x + 2.0, c.y - 7.5), egui::pos2(c.x - 2.0, c.y + 7.5)], st);
+        }
+        FolderIconKind::Other => {
+            for dx in [-8.0_f32, 0.0, 8.0] {
+                p.circle_filled(egui::pos2(c.x + dx, c.y), 2.4, fg);
+            }
+        }
+        FolderIconKind::Folder => {
+            // Clean 4-point sparkle icon matching the FileOS folder aesthetic
+            let outer = 9.5_f32;
+            let inner = 2.8_f32;
+            let pts = vec![
+                egui::pos2(c.x, c.y - outer),
+                egui::pos2(c.x + inner, c.y - inner),
+                egui::pos2(c.x + outer, c.y),
+                egui::pos2(c.x + inner, c.y + inner),
+                egui::pos2(c.x, c.y + outer),
+                egui::pos2(c.x - inner, c.y + inner),
+                egui::pos2(c.x - outer, c.y),
+                egui::pos2(c.x - inner, c.y - inner),
+            ];
+            p.add(egui::Shape::closed_line(pts, st));
+        }
     }
 }
 
@@ -135,15 +271,16 @@ fn draw_frosted_folder_card(
     back_color: Color32,
     front_color: Color32,
     top_left_label: &str,
-    center_glyph: &str,
+    icon_kind: FolderIconKind,
     bottom_left_label: &str,
+    show_info_badge: bool,
     hovered: bool,
 ) {
     let tab_top = rect.top();
-    let body_top = rect.top() + 14.0;
-    let tab_w = rect.width() * 0.42;
+    let body_top = rect.top() + 13.0;
+    let tab_w = rect.width() * 0.43;
 
-    // Folder tab with classic sloped shoulder
+    // 1. Back folder tab with smooth sloped shoulder
     let tab_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left(), tab_top),
         egui::pos2(rect.left() + tab_w, body_top + 10.0),
@@ -151,26 +288,25 @@ fn draw_frosted_folder_card(
     p.rect_filled(
         tab_rect,
         Rounding {
-            nw: 9.0,
-            ne: 7.0,
+            nw: 10.0,
+            ne: 8.0,
             sw: 0.0,
             se: 0.0,
         },
         back_color,
     );
-    // Smooth diagonal shoulder connecting tab to back body
     p.add(egui::Shape::convex_polygon(
         vec![
-            egui::pos2(rect.left() + tab_w - 4.0, tab_top + 1.0),
-            egui::pos2(rect.left() + tab_w + 14.0, body_top + 1.0),
-            egui::pos2(rect.left() + tab_w + 14.0, body_top + 10.0),
+            egui::pos2(rect.left() + tab_w - 4.0, tab_top + 1.5),
+            egui::pos2(rect.left() + tab_w + 15.0, body_top + 0.5),
+            egui::pos2(rect.left() + tab_w + 15.0, body_top + 10.0),
             egui::pos2(rect.left() + tab_w - 4.0, body_top + 10.0),
         ],
         back_color,
         Stroke::NONE,
     ));
 
-    // Back body of the folder
+    // 2. Back body of the folder
     let back_body = egui::Rect::from_min_max(
         egui::pos2(rect.left(), body_top),
         rect.max,
@@ -179,95 +315,152 @@ fn draw_frosted_folder_card(
         back_body,
         Rounding {
             nw: 4.0,
-            ne: 11.0,
-            sw: 12.0,
-            se: 12.0,
+            ne: 12.0,
+            sw: 14.0,
+            se: 14.0,
         },
         back_color,
     );
 
-    // Crisp white peeking paper sheets inside the folder
-    let paper_back = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 14.0, body_top + 5.0),
-        egui::pos2(rect.right() - 10.0, body_top + 28.0),
-    );
-    p.rect_filled(
-        paper_back,
-        Rounding::same(6.0),
-        Color32::from_rgba_unmultiplied(240, 244, 252, 225),
-    );
-    let paper_front = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 10.0, body_top + 10.0),
-        egui::pos2(rect.right() - 14.0, body_top + 32.0),
-    );
-    p.rect_filled(paper_front, Rounding::same(6.0), Color32::WHITE);
+    // 3. Fanned 3D white paper sheets peeking out of the folder
+    let lift = if hovered { -2.5_f32 } else { 0.0 };
+    // Sheet 1 (back-right tilt)
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left() + 26.0, body_top + 7.0 + lift),
+            egui::pos2(rect.right() - 10.0, body_top + 14.0 + lift),
+            egui::pos2(rect.right() - 14.0, body_top + 40.0),
+            egui::pos2(rect.left() + 22.0, body_top + 38.0),
+        ],
+        Color32::from_rgba_unmultiplied(228, 232, 240, 235),
+        Stroke::NONE,
+    ));
+    // Sheet 2 (middle)
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left() + 18.0, body_top + 5.0 + lift),
+            egui::pos2(rect.right() - 14.0, body_top + 11.0 + lift),
+            egui::pos2(rect.right() - 16.0, body_top + 40.0),
+            egui::pos2(rect.left() + 16.0, body_top + 40.0),
+        ],
+        Color32::from_rgba_unmultiplied(242, 245, 250, 245),
+        Stroke::NONE,
+    ));
+    // Sheet 3 (front crisp white)
+    p.add(egui::Shape::convex_polygon(
+        vec![
+            egui::pos2(rect.left() + 12.0, body_top + 10.0 + lift),
+            egui::pos2(rect.right() - 16.0, body_top + 15.0 + lift),
+            egui::pos2(rect.right() - 16.0, body_top + 42.0),
+            egui::pos2(rect.left() + 12.0, body_top + 42.0),
+        ],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
 
-    // Frosted front pocket (lifts slightly on hover)
-    let pocket_top = body_top + if hovered { 15.0 } else { 18.0 };
+    // 4. Frosted Glass Front Pocket with smooth vertical sheen gradient
+    let pocket_top = rect.top() + if hovered { 39.0 } else { 42.0 };
     let pocket = egui::Rect::from_min_max(
         egui::pos2(rect.left(), pocket_top),
         rect.max,
     );
-    let pocket_fill = if hovered {
-        Color32::from_rgba_unmultiplied(
-            front_color.r().saturating_add(16),
-            front_color.g().saturating_add(16),
-            front_color.b().saturating_add(16),
-            244,
-        )
-    } else {
-        Color32::from_rgba_unmultiplied(front_color.r(), front_color.g(), front_color.b(), 238)
-    };
-    p.rect_filled(pocket, Rounding::same(11.0), pocket_fill);
+    let pocket_r = 13.0_f32;
+    let top_tint = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.46 } else { 0.38 }, 224);
+    let mid_tint = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.14 } else { 0.08 }, 236);
+    let bot_tint = lerp_rgb(front_color, back_color, 0.38, 246);
 
-    // Subtle bottom depth strip
-    let bottom_shade = egui::Rect::from_min_max(
-        egui::pos2(pocket.left(), pocket.bottom() - 22.0),
-        pocket.max,
-    );
-    p.rect_filled(
-        bottom_shade,
-        Rounding {
-            nw: 0.0,
-            ne: 0.0,
-            sw: 11.0,
-            se: 11.0,
-        },
-        Color32::from_rgba_unmultiplied(0, 0, 0, 22),
-    );
+    // Base rounded pocket fill (bottom color)
+    p.rect_filled(pocket, Rounding::same(pocket_r), bot_tint);
 
-    // Top glass highlight stroke
+    // Smooth vertical gradient bands clipped cleanly inside pocket
+    let steps = 14usize;
+    let band_h = pocket.height() / steps as f32;
+    for i in 0..steps {
+        let t = (i as f32 + 0.5) / steps as f32;
+        let col = if t < 0.5 {
+            lerp_rgb(top_tint, mid_tint, t * 2.0, 226 + (t * 20.0) as u8)
+        } else {
+            lerp_rgb(mid_tint, bot_tint, (t - 0.5) * 2.0, 236 + ((t - 0.5) * 20.0) as u8)
+        };
+        let y0 = pocket.top() + i as f32 * band_h;
+        let y1 = (y0 + band_h + 0.8).min(pocket.bottom());
+        // Inset slightly at the very top/bottom rows so rounded corners stay crisp
+        let inset = if i == 0 {
+            6.0
+        } else if i == 1 {
+            2.5
+        } else if i == steps - 1 {
+            6.0
+        } else if i == steps - 2 {
+            2.5
+        } else {
+            0.0
+        };
+        let band = egui::Rect::from_min_max(
+            egui::pos2(pocket.left() + inset, y0),
+            egui::pos2(pocket.right() - inset, y1),
+        );
+        let r_band = if i == 0 {
+            Rounding { nw: pocket_r, ne: pocket_r, sw: 0.0, se: 0.0 }
+        } else if i == steps - 1 {
+            Rounding { nw: 0.0, ne: 0.0, sw: pocket_r, se: pocket_r }
+        } else {
+            Rounding::ZERO
+        };
+        p.rect_filled(band, r_band, col);
+    }
+
+    // Crisp luminous glass rim around the pocket
     p.rect_stroke(
         pocket,
-        Rounding::same(11.0),
-        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 82)),
+        Rounding::same(pocket_r),
+        Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 115)),
+    );
+    // Subtle top specular highlight edge
+    p.line_segment(
+        [
+            egui::pos2(pocket.left() + pocket_r, pocket.top() + 1.0),
+            egui::pos2(pocket.right() - pocket_r, pocket.top() + 1.0),
+        ],
+        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 165)),
     );
 
-    // Top-left count/label
+    // 5. Top-left count/label
     p.text(
-        egui::pos2(pocket.left() + 10.0, pocket.top() + 13.0),
+        egui::pos2(pocket.left() + 11.0, pocket.top() + 14.0),
         egui::Align2::LEFT_CENTER,
         top_left_label,
-        egui::FontId::proportional(10.5),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 232),
+        egui::FontId::proportional(11.0),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 240),
     );
 
-    // Center glyph
-    p.text(
-        egui::pos2(pocket.center().x, pocket.center().y + 2.0),
-        egui::Align2::CENTER_CENTER,
-        center_glyph,
-        egui::FontId::proportional(22.0),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 245),
-    );
+    // Optional top-right (i) badge for real folders
+    if show_info_badge {
+        let ic = egui::pos2(pocket.right() - 14.0, pocket.top() + 14.0);
+        p.circle_stroke(
+            ic,
+            6.5,
+            Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 175)),
+        );
+        p.text(
+            ic,
+            egui::Align2::CENTER_CENTER,
+            "i",
+            egui::FontId::proportional(9.5),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 220),
+        );
+    }
 
-    // Bottom-left size
+    // 6. Center crisp white vector icon
+    draw_folder_vector_icon(p, egui::pos2(pocket.center().x, pocket.center().y + 2.0), icon_kind);
+
+    // 7. Bottom-left size
     p.text(
-        egui::pos2(pocket.left() + 10.0, pocket.bottom() - 11.0),
+        egui::pos2(pocket.left() + 11.0, pocket.bottom() - 12.0),
         egui::Align2::LEFT_CENTER,
         bottom_left_label,
-        egui::FontId::proportional(10.0),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 220),
+        egui::FontId::proportional(10.5),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 232),
     );
 }
 
@@ -3723,10 +3916,10 @@ impl FastExplorerApp {
                 .show(ui, |ui| {
                     ui.add_space(6.0);
                     let avail_w = ui.available_width().max(260.0);
-                    let gap = 16.0_f32;
-                    let card_w = 132.0_f32;
-                    let card_h = 104.0_f32;
-                    let tile_h = card_h + 26.0;
+                    let gap = 18.0_f32;
+                    let card_w = 142.0_f32;
+                    let card_h = 118.0_f32;
+                    let tile_h = card_h + 28.0;
                     let cols = ((avail_w + gap) / (card_w + gap)).floor().max(1.0) as usize;
 
                     if !folders.is_empty() {
@@ -3770,7 +3963,7 @@ impl FastExplorerApp {
                                     .get(&folder.path)
                                     .map(|&(b, _)| format_size(b))
                                     .unwrap_or_else(|| "Folder".to_string());
-                                let (f_back, f_front, f_glyph) =
+                                let (f_back, f_front, f_icon) =
                                     folder_style_for_name(&folder.name);
                                 draw_frosted_folder_card(
                                     ui.painter(),
@@ -3778,8 +3971,9 @@ impl FastExplorerApp {
                                     f_back,
                                     f_front,
                                     "Folder",
-                                    f_glyph,
+                                    f_icon,
                                     &size_str,
+                                    true,
                                     resp.hovered(),
                                 );
                                 ui.painter().text(
@@ -3858,8 +4052,9 @@ impl FastExplorerApp {
                                     back_c,
                                     front_c,
                                     &count_label,
-                                    ks.kind.glyph(),
+                                    FolderIconKind::from(ks.kind),
                                     &format_size(ks.bytes),
+                                    false,
                                     resp.hovered(),
                                 );
                                 ui.painter().text(
