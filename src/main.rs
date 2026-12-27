@@ -232,13 +232,13 @@ fn draw_folder_pocket_artwork(p: &egui::Painter, flap: egui::Rect, kind: FolderI
         }
         FolderIconKind::Code => {
             // GitHub-style contribution heatmap grid
-            let cols = 15;
+            let cols = 13;
             let rows = 4;
-            let cell = 7.0_f32;
-            let gap = 2.5_f32;
+            let cell = 6.8_f32;
+            let gap = 2.4_f32;
             let grid_w = cols as f32 * cell + (cols - 1) as f32 * gap;
             let x0 = flap.center().x - grid_w * 0.5;
-            let y0 = flap.top() + 14.0;
+            let y0 = flap.top() + 13.0;
             for r in 0..rows {
                 for c in 0..cols {
                     let h = ((r * 17 + c * 31 + 7) % 10) as usize;
@@ -272,8 +272,8 @@ fn draw_folder_pocket_artwork(p: &egui::Painter, flap: egui::Rect, kind: FolderI
                     Color32::from_rgba_unmultiplied(120, 82, 10, 120),
                 );
                 p.line_segment(
-                    [egui::pos2(rx - 1.5, flap.top() - 4.0), egui::pos2(rx + 1.0, flap.top() + 7.0)],
-                    Stroke::new(1.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 230)),
+                    [egui::pos2(rx - 1.2, flap.top() - 2.5), egui::pos2(rx + 0.8, flap.top() + 6.5)],
+                    Stroke::new(1.7_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 232)),
                 );
             }
             for row in 0..4 {
@@ -326,8 +326,8 @@ fn draw_folder_pocket_artwork(p: &egui::Painter, flap: egui::Rect, kind: FolderI
         FolderIconKind::Installer => {
             // Shipping box tape strip at top center + white shipping barcode label on right
             let tape = egui::Rect::from_min_max(
-                egui::pos2(flap.center().x - 13.0, flap.top() - 10.0),
-                egui::pos2(flap.center().x + 13.0, flap.top() + 26.0),
+                egui::pos2(flap.center().x - 12.0, flap.top() - 4.0),
+                egui::pos2(flap.center().x + 12.0, flap.top() + 24.0),
             );
             p.rect_filled(tape, Rounding::same(2.0), Color32::from_rgba_unmultiplied(255, 255, 255, 72));
             // Subtle corrugated vertical ribs
@@ -4105,12 +4105,13 @@ impl FastExplorerApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.add_space(6.0);
-                    let avail_w = ui.available_width().max(260.0);
-                    let gap = 18.0_f32;
-                    let card_w = 174.0_f32;
-                    let card_h = 132.0_f32;
-                    let tile_h = card_h + 8.0;
-                    let cols = ((avail_w + gap) / (card_w + gap)).floor().max(1.0) as usize;
+                    let avail_w = (ui.available_width() - 12.0).max(200.0);
+                    let gap = 16.0_f32;
+                    let cols = ((avail_w + gap) / (164.0 + gap)).floor().max(1.0) as usize;
+                    let card_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
+                        .clamp(144.0, 210.0);
+                    let card_h = (card_w * 0.74).clamp(112.0, 148.0);
+                    let tile_h = card_h + 6.0;
 
                     if !folders.is_empty() {
                         ui.horizontal(|ui| {
