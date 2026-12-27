@@ -515,6 +515,7 @@ struct FastExplorerApp {
     focus_address: bool,
     search_query: String,
     focus_search: bool,
+    search_open: bool,
 
     history: Vec<PathBuf>,
     history_idx: usize,
@@ -741,6 +742,7 @@ impl FastExplorerApp {
             focus_address: false,
             search_query: String::new(),
             focus_search: false,
+            search_open: false,
 
             history: vec![initial_path.clone()],
             history_idx: 0,
@@ -2782,91 +2784,6 @@ impl FastExplorerApp {
                     {
                         add_tab = true;
                     }
-                    ui.add_space(4.0);
-                    let mut load_ws_idx: Option<usize> = None;
-                    let mut del_ws_idx: Option<usize> = None;
-                    let mut save_ws_name: Option<String> = None;
-                    let mut restore_last_session = false;
-                    ui.menu_button(
-                        RichText::new("Workspace")
-                            .size(11.5)
-                            .color(th.text_secondary),
-                        |ui| {
-                            if ui.button("↺ Buka Sesi Terakhir").clicked() {
-                                restore_last_session = true;
-                                ui.close_menu();
-                            }
-                            ui.separator();
-                            ui.label(
-                                RichText::new("Simpan Tab & Split Saat Ini")
-                                    .size(11.5)
-                                    .strong()
-                                    .color(th.text_primary),
-                            );
-                            ui.horizontal(|ui| {
-                                let te = ui.add_sized(
-                                    [120.0, 22.0],
-                                    egui::TextEdit::singleline(&mut self.workspace_name_buf)
-                                        .hint_text("Nama workspace..."),
-                                );
-                                let enter = te.lost_focus()
-                                    && ui.input(|i| i.key_pressed(Key::Enter));
-                                if (ui.button("Simpan").clicked() || enter)
-                                    && !self.workspace_name_buf.trim().is_empty()
-                                {
-                                    save_ws_name =
-                                        Some(self.workspace_name_buf.trim().to_string());
-                                    self.workspace_name_buf.clear();
-                                    ui.close_menu();
-                                }
-                            });
-                            if !self.workspaces.is_empty() {
-                                ui.separator();
-                                for (wi, ws) in self.workspaces.iter().enumerate() {
-                                    ui.horizontal(|ui| {
-                                        let split_tag = if ws.split_enabled { " ◫" } else { "" };
-                                        let lbl = format!(
-                                            "{} ({} tab{})",
-                                            ws.name,
-                                            ws.tabs.len(),
-                                            split_tag
-                                        );
-                                        if ui.button(lbl).clicked() {
-                                            load_ws_idx = Some(wi);
-                                            ui.close_menu();
-                                        }
-                                        if ui.small_button("×").on_hover_text("Hapus workspace").clicked() {
-                                            del_ws_idx = Some(wi);
-                                        }
-                                    });
-                                }
-                            }
-                        },
-                    );
-                    if restore_last_session {
-                        if let Some(sess) = load_saved_session() {
-                            self.apply_saved_session(sess);
-                        }
-                    }
-                    if let Some(name) = save_ws_name {
-                        self.save_workspace_preset(name);
-                    }
-                    if let Some(wi) = load_ws_idx {
-                        if let Some(ws) = self.workspaces.get(wi).cloned() {
-                            self.apply_saved_session(SavedSession {
-                                tabs: ws.tabs,
-                                active_tab: ws.active_tab,
-                                split_enabled: ws.split_enabled,
-                                split_path: ws.split_path,
-                            });
-                        }
-                    }
-                    if let Some(wi) = del_ws_idx {
-                        if wi < self.workspaces.len() {
-                            self.workspaces.remove(wi);
-                            save_workspaces(&self.workspaces);
-                        }
-                    }
                     if let Some(i) = switch_idx {
                         self.switch_to_tab(i);
                     }
@@ -2957,13 +2874,18 @@ impl FastExplorerApp {
                             self.create_new_folder();
                         }
                     }
-                    let extra_w = if self.split_enabled {
-                        810.0
-                    } else if on_home {
-                        575.0
-                    } else {
-                        725.0
-                    };
+                    if self.focus_search || !self.search_query.is_empty() {
+                        self.search_open = true;
+                    }
+                    let search_extra = if self.search_open { 205.0 } else { 32.0 };
+                    let extra_w = search_extra
+                        + if self.split_enabled {
+                            610.0
+                        } else if on_home {
+                            375.0
+                        } else {
+                            525.0
+                        };
                     let avail = (ui.available_width() - extra_w).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
@@ -2988,28 +2910,71 @@ impl FastExplorerApp {
                         }
                     }
 
-                    // Search filter + scope toggle (Current Folder vs All Drives)
-                    let search_resp = ui.add_sized(
-                        [140.0, 24.0],
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("Search (Ctrl+F)"),
-                    );
-                    if self.focus_search {
-                        search_resp.request_focus();
-                        self.focus_search = false;
-                    }
-                    if search_resp.changed() {
-                        self.rebuild_filter();
-                    }
-                    let scope_label = if self.search_all_drives { "🌐 All" } else { "📁 Sub" };
-                    if ui
-                        .selectable_label(self.search_all_drives, scope_label)
-                        .on_hover_text("Toggle search scope: Current folder + subfolders vs All Drives")
-                        .clicked()
-                    {
-                        self.search_all_drives = !self.search_all_drives;
-                        if self.is_searching() {
+                    // Compact Search icon button (expands smoothly on click or Ctrl+F)
+                    if self.search_open {
+                        let search_resp = ui.add_sized(
+                            [145.0, 24.0],
+                            egui::TextEdit::singleline(&mut self.search_query)
+                                .hint_text("Cari file..."),
+                        );
+                        if self.focus_search {
+                            search_resp.request_focus();
+                            self.focus_search = false;
+                        }
+                        if search_resp.changed() {
                             self.rebuild_filter();
+                        }
+                        let esc_pressed =
+                            search_resp.has_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+                        let scope_label = if self.search_all_drives { "🌐 All" } else { "📁 Sub" };
+                        if ui
+                            .selectable_label(self.search_all_drives, scope_label)
+                            .on_hover_text("Toggle search scope: Current folder + subfolders vs All Drives")
+                            .clicked()
+                        {
+                            self.search_all_drives = !self.search_all_drives;
+                            if self.is_searching() {
+                                self.rebuild_filter();
+                            }
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Tutup pencarian (Esc)")
+                            .clicked()
+                            || esc_pressed
+                        {
+                            self.search_query.clear();
+                            self.search_open = false;
+                            self.rebuild_filter();
+                        }
+                    } else {
+                        let (sr, sresp) =
+                            ui.allocate_exact_size(Vec2::new(26.0, 24.0), Sense::click());
+                        let sresp = sresp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Cari file (Ctrl+F)");
+                        if sresp.hovered() {
+                            ui.painter().rect_filled(sr, Rounding::same(6.0), th.sidebar_hover);
+                        }
+                        let ic = if sresp.hovered() {
+                            th.text_primary
+                        } else {
+                            th.text_secondary
+                        };
+                        let st = Stroke::new(1.5_f32, ic);
+                        let lens = egui::pos2(sr.center().x - 1.5, sr.center().y - 1.5);
+                        ui.painter().circle_stroke(lens, 4.6, st);
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(lens.x + 3.4, lens.y + 3.4),
+                                egui::pos2(lens.x + 6.8, lens.y + 6.8),
+                            ],
+                            st,
+                        );
+                        if sresp.clicked() {
+                            self.search_open = true;
+                            self.focus_search = true;
                         }
                     }
 
