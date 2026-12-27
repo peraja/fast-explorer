@@ -483,11 +483,6 @@ impl FastExplorerApp {
         }
         let folder_prefs = load_folder_prefs();
         let workspaces = load_workspaces();
-        let restored_session = if !has_cli_target {
-            load_saved_session()
-        } else {
-            None
-        };
 
         let pinned_places = get_known_folders();
         let custom_pins = load_custom_pins();
@@ -650,11 +645,7 @@ impl FastExplorerApp {
 
         app.sync_visuals(&cc.egui_ctx);
         app.spawn_drives_refresh(&cc.egui_ctx);
-        if let Some(sess) = restored_session {
-            app.apply_saved_session(sess);
-        } else {
-            app.load_dir(initial_path, false);
-        }
+        app.load_dir(initial_path, false);
         app
     }
 
@@ -2467,11 +2458,17 @@ impl FastExplorerApp {
                     let mut load_ws_idx: Option<usize> = None;
                     let mut del_ws_idx: Option<usize> = None;
                     let mut save_ws_name: Option<String> = None;
+                    let mut restore_last_session = false;
                     ui.menu_button(
                         RichText::new("Workspace")
                             .size(11.5)
                             .color(th.text_secondary),
                         |ui| {
+                            if ui.button("↺ Buka Sesi Terakhir").clicked() {
+                                restore_last_session = true;
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             ui.label(
                                 RichText::new("Simpan Tab & Split Saat Ini")
                                     .size(11.5)
@@ -2518,6 +2515,11 @@ impl FastExplorerApp {
                             }
                         },
                     );
+                    if restore_last_session {
+                        if let Some(sess) = load_saved_session() {
+                            self.apply_saved_session(sess);
+                        }
+                    }
                     if let Some(name) = save_ws_name {
                         self.save_workspace_preset(name);
                     }
