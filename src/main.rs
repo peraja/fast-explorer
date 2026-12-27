@@ -59,60 +59,6 @@ fn fit_aspect_size(tex_sz: Vec2, max_w: f32, max_h: f32) -> Vec2 {
     Vec2::new((w * scale).max(1.0), (h * scale).max(1.0))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn pill_vector_btn<F>(
-    ui: &mut egui::Ui,
-    size: Vec2,
-    active: bool,
-    enabled: bool,
-    active_bg: Color32,
-    th: &ThemeColors,
-    draw_icon: F,
-) -> egui::Response
-where
-    F: FnOnce(&egui::Painter, egui::Rect, Color32),
-{
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let resp = if enabled {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-    } else {
-        resp
-    };
-    let rounding = Rounding::same((size.y * 0.5).min(12.0));
-    if active {
-        ui.painter().rect_filled(rect, rounding, active_bg);
-    } else if enabled && resp.hovered() {
-        ui.painter().rect_filled(rect, rounding, th.sidebar_hover);
-    }
-    let col = if !enabled {
-        th.text_muted
-    } else if active || resp.hovered() {
-        th.text_primary
-    } else {
-        th.text_secondary
-    };
-    draw_icon(ui.painter(), rect, col);
-    resp
-}
-
-fn draw_mini_folder_icon(p: &egui::Painter, r: egui::Rect, back: Color32, front: Color32) {
-    let tab = egui::Rect::from_min_max(
-        r.min,
-        egui::pos2(r.left() + r.width() * 0.45, r.top() + 4.5),
-    );
-    p.rect_filled(tab, Rounding::same(2.0), back);
-    let body = egui::Rect::from_min_max(egui::pos2(r.left(), r.top() + 2.0), r.max);
-    p.rect_filled(body, Rounding::same(2.5), back);
-    let peek = egui::Rect::from_min_max(
-        egui::pos2(r.left() + 1.5, r.top() + 3.0),
-        egui::pos2(r.right() - 1.5, r.top() + 5.5),
-    );
-    p.rect_filled(peek, Rounding::same(1.0), Color32::from_rgba_unmultiplied(255, 255, 255, 220));
-    let pocket = egui::Rect::from_min_max(egui::pos2(r.left(), r.top() + 4.5), r.max);
-    p.rect_filled(pocket, Rounding::same(2.5), front);
-}
-
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
@@ -961,7 +907,6 @@ struct FastExplorerApp {
     current_path: PathBuf,
     address_input: String,
     focus_address: bool,
-    address_editing: bool,
     search_query: String,
     focus_search: bool,
 
@@ -1188,7 +1133,6 @@ impl FastExplorerApp {
             current_path: initial_path.clone(),
             address_input: initial_path.display().to_string(),
             focus_address: false,
-            address_editing: false,
             search_query: String::new(),
             focus_search: false,
 
@@ -2753,28 +2697,6 @@ impl FastExplorerApp {
         }
     }
 
-    fn create_new_text_file(&mut self) {
-        let mut idx = 1;
-        loop {
-            let name = if idx == 1 {
-                "New Document.txt".to_string()
-            } else {
-                format!("New Document ({idx}).txt")
-            };
-            let candidate = self.current_path.join(&name);
-            if !candidate.exists() {
-                if std::fs::write(&candidate, "").is_ok() {
-                    self.refresh();
-                    self.renaming_path = Some(candidate);
-                    self.rename_buf = name;
-                    self.focus_rename = true;
-                }
-                break;
-            }
-            idx += 1;
-        }
-    }
-
     fn commit_rename(&mut self) {
         if let Some(old_path) = self.renaming_path.take() {
             let new_name = self.rename_buf.trim();
@@ -3115,1111 +3037,557 @@ impl FastExplorerApp {
 
     fn render_top_bar(&mut self, ctx: &egui::Context) {
         let th = self.theme();
-        let on_home = is_home_path(&self.current_path) && !self.is_searching();
-        let pill_bg = if th.light {
-            Color32::from_rgba_unmultiplied(232, 237, 244, 232)
-        } else {
-            Color32::from_rgba_unmultiplied(44, 46, 54, 240)
-        };
-        let pill_stroke = if th.light {
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(203, 213, 225, 195))
-        } else {
-            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 22))
-        };
-        let active_pill_bg = if th.light {
-            Color32::WHITE
-        } else {
-            Color32::from_rgb(76, 79, 92)
-        };
-        let hairline = if th.light {
-            Color32::from_rgba_unmultiplied(203, 213, 225, 165)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 18)
-        };
-        let current_title = if is_home_path(&self.current_path) {
-            "Home".to_string()
-        } else if self.current_path.parent().is_none() {
-            self.drives
-                .iter()
-                .find(|d| d.path == self.current_path)
-                .map(|d| d.label.clone())
-                .unwrap_or_else(|| self.current_path.display().to_string())
-        } else {
-            self.current_path
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| self.current_path.display().to_string())
-        };
-
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::none()
                     .fill(th.top_bar_fill)
-                    .inner_margin(egui::Margin {
-                        left: 14.0,
-                        right: 14.0,
-                        top: 8.0,
-                        bottom: 6.0,
-                    })
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
                     .stroke(Stroke::new(1.0_f32, th.top_bar_stroke)),
             )
             .show(ctx, |ui| {
-                // ROW 1: Uniform 30px capsule pills + Title + Window Controls on the FAR RIGHT
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 32.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let can_back = self.history_idx > 0;
-                        let can_fwd = self.history_idx + 1 < self.history.len();
-                        let can_up = !on_home && self.current_path.parent().is_some();
-
-                        // Left Navigation Capsule (< > ↑)
-                        egui::Frame::none()
-                            .fill(pill_bg)
-                            .stroke(pill_stroke)
-                            .rounding(Rounding::same(15.0))
-                            .inner_margin(egui::Margin::symmetric(5.0, 2.0))
+                // Tab strip (Studio x | Documents x | +)
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let tab_count = self.tabs.len();
+                    let mut switch_idx: Option<usize> = None;
+                    let mut close_idx: Option<usize> = None;
+                    let mut add_tab = false;
+                    for i in 0..tab_count {
+                        let is_cur = i == self.active_tab;
+                        let tab_path = if is_cur {
+                            &self.current_path
+                        } else {
+                            &self.tabs[i].current_path
+                        };
+                        let title = if is_home_path(tab_path) {
+                            "Home".to_string()
+                        } else {
+                            tab_path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| tab_path.display().to_string())
+                        };
+                        let fill = if is_cur {
+                            th.card_fill
+                        } else {
+                            Color32::TRANSPARENT
+                        };
+                        let stroke = if is_cur {
+                            Stroke::new(1.0_f32, th.card_stroke)
+                        } else {
+                            Stroke::NONE
+                        };
+                        let mut close_hovered = false;
+                        let frame_resp = egui::Frame::none()
+                            .fill(fill)
+                            .stroke(stroke)
+                            .rounding(Rounding::same(6.0))
+                            .inner_margin(egui::Margin::symmetric(8.0, 3.0))
                             .show(ui, |ui| {
-                                ui.with_layout(
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        ui.spacing_mut().item_spacing.x = 2.0;
-                                        if pill_vector_btn(
-                                            ui,
-                                            Vec2::new(24.0, 24.0),
-                                            false,
-                                            can_back,
-                                            active_pill_bg,
-                                            &th,
-                                            |p, r, c| {
-                                                let st = Stroke::new(1.6_f32, c);
-                                                let cx = r.center().x;
-                                                let cy = r.center().y;
-                                                p.line_segment([egui::pos2(cx + 2.5, cy - 4.5), egui::pos2(cx - 2.5, cy)], st);
-                                                p.line_segment([egui::pos2(cx - 2.5, cy), egui::pos2(cx + 2.5, cy + 4.5)], st);
-                                            },
-                                        )
-                                        .on_hover_text("Back (Alt+Left)")
-                                        .clicked()
-                                        {
-                                            self.navigate_back();
-                                        }
-                                        if pill_vector_btn(
-                                            ui,
-                                            Vec2::new(24.0, 24.0),
-                                            false,
-                                            can_fwd,
-                                            active_pill_bg,
-                                            &th,
-                                            |p, r, c| {
-                                                let st = Stroke::new(1.6_f32, c);
-                                                let cx = r.center().x;
-                                                let cy = r.center().y;
-                                                p.line_segment([egui::pos2(cx - 2.5, cy - 4.5), egui::pos2(cx + 2.5, cy)], st);
-                                                p.line_segment([egui::pos2(cx + 2.5, cy), egui::pos2(cx - 2.5, cy + 4.5)], st);
-                                            },
-                                        )
-                                        .on_hover_text("Forward (Alt+Right)")
-                                        .clicked()
-                                        {
-                                            self.navigate_forward();
-                                        }
-                                        if can_up {
-                                            if pill_vector_btn(
-                                                ui,
-                                                Vec2::new(24.0, 24.0),
-                                                false,
-                                                true,
-                                                active_pill_bg,
-                                                &th,
-                                                |p, r, c| {
-                                                    let st = Stroke::new(1.5_f32, c);
-                                                    let cx = r.center().x;
-                                                    let cy = r.center().y;
-                                                    p.line_segment([egui::pos2(cx, cy + 4.5), egui::pos2(cx, cy - 4.5)], st);
-                                                    p.line_segment([egui::pos2(cx - 3.5, cy - 1.0), egui::pos2(cx, cy - 4.5)], st);
-                                                    p.line_segment([egui::pos2(cx + 3.5, cy - 1.0), egui::pos2(cx, cy - 4.5)], st);
-                                                },
-                                            )
-                                            .on_hover_text("Up (Alt+Up)")
-                                            .clicked()
-                                            {
-                                                self.navigate_up();
-                                            }
-                                        }
-                                    },
-                                );
-                            });
-
-                        // Bold Current Folder Title
-                        ui.label(
-                            RichText::new(truncate_chars(&current_title, 26))
-                                .size(15.5)
-                                .strong()
-                                .color(th.text_primary),
-                        );
-
-                        // Right-aligned capsule controls + window buttons on FAR RIGHT
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 7.0;
-
-                            // Window controls on FAR RIGHT (Close, Maximize, Minimize)
-                            if traffic_light_button(
-                                ui,
-                                Color32::from_rgb(255, 95, 87),
-                                WindowBtnKind::Close,
-                            )
-                            .on_hover_text("Close")
-                            .clicked()
-                            {
-                                self.save_current_app_settings();
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-                            if traffic_light_button(
-                                ui,
-                                Color32::from_rgb(40, 200, 64),
-                                WindowBtnKind::Maximize,
-                            )
-                            .on_hover_text("Maximize / Restore")
-                            .clicked()
-                            {
-                                toggle_maximize_active_window();
-                            }
-                            if traffic_light_button(
-                                ui,
-                                Color32::from_rgb(254, 188, 46),
-                                WindowBtnKind::Minimize,
-                            )
-                            .on_hover_text("Minimize")
-                            .clicked()
-                            {
-                                minimize_active_window();
-                            }
-
-                            ui.add_space(4.0);
-
-                            // Theme toggle circle (30x30)
-                            if icon_theme_button(ui, self.light_mode)
-                                .on_hover_text(if self.light_mode {
-                                    "Mode Terang (klik untuk Mode Gelap)"
-                                } else {
-                                    "Mode Gelap (klik untuk Mode Terang)"
-                                })
-                                .clicked()
-                            {
-                                self.light_mode = !self.light_mode;
-                                self.sync_visuals(ui.ctx());
-                                apply_window_backdrop(self.light_mode);
-                                self.save_current_app_settings();
-                            }
-
-                            // Clear Preview & Insights capsule button (icon + "Preview" label)
-                            let prev_fill = if self.show_preview_pane {
-                                Color32::from_rgb(76, 118, 244)
-                            } else {
-                                pill_bg
-                            };
-                            let (pr, presp) =
-                                ui.allocate_exact_size(Vec2::new(82.0, 30.0), Sense::click());
-                            let presp = presp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            ui.painter().rect_filled(
-                                pr,
-                                Rounding::same(15.0),
-                                if presp.hovered() && !self.show_preview_pane {
-                                    active_pill_bg
-                                } else {
-                                    prev_fill
-                                },
-                            );
-                            if !self.show_preview_pane {
-                                ui.painter().rect_stroke(pr, Rounding::same(15.0), pill_stroke);
-                            }
-                            let pic_col = if self.show_preview_pane {
-                                Color32::WHITE
-                            } else {
-                                th.text_primary
-                            };
-                            let pr_in = egui::Rect::from_center_size(
-                                egui::pos2(pr.left() + 17.0, pr.center().y),
-                                Vec2::new(13.0, 10.5),
-                            );
-                            ui.painter().rect_stroke(
-                                pr_in,
-                                Rounding::same(2.0),
-                                Stroke::new(1.3_f32, pic_col),
-                            );
-                            ui.painter().line_segment(
-                                [
-                                    egui::pos2(pr_in.right() - 4.5, pr_in.top()),
-                                    egui::pos2(pr_in.right() - 4.5, pr_in.bottom()),
-                                ],
-                                Stroke::new(1.3_f32, pic_col),
-                            );
-                            ui.painter().text(
-                                egui::pos2(pr.left() + 29.0, pr.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "Preview",
-                                egui::FontId::proportional(12.0),
-                                pic_col,
-                            );
-                            if presp
-                                .on_hover_text("Toggle Preview & Folder Insights (Space untuk Quick Look)")
-                                .clicked()
-                            {
-                                self.show_preview_pane = !self.show_preview_pane;
-                            }
-
-                            // Update badge if available
-                            if let Some(upd) = &self.available_update {
-                                let btn = egui::Button::new(
-                                    RichText::new(format!("⬇ v{}", upd.version))
-                                        .size(11.5)
-                                        .strong()
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(29, 112, 236))
-                                .min_size(Vec2::new(54.0, 28.0))
-                                .rounding(Rounding::same(14.0));
-                                if ui
-                                    .add(btn)
-                                    .on_hover_text("Update baru tersedia — klik untuk memperbarui")
-                                    .clicked()
-                                {
-                                    self.show_update_modal = true;
-                                }
-                            }
-
-                            // View & Split Capsule (List | Grid | Split | More ...)
-                            egui::Frame::none()
-                                .fill(pill_bg)
-                                .stroke(pill_stroke)
-                                .rounding(Rounding::same(15.0))
-                                .inner_margin(egui::Margin::symmetric(5.0, 2.0))
-                                .show(ui, |ui| {
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 2.0;
-                                            if !on_home {
-                                                // Details / List icon
-                                                let list_act = self.group_by != GroupBy::Type
-                                                    && self.view_mode == ViewMode::Details;
-                                                if pill_vector_btn(
-                                                    ui,
-                                                    Vec2::new(26.0, 24.0),
-                                                    list_act,
-                                                    true,
-                                                    active_pill_bg,
-                                                    &th,
-                                                    |p, r, c| {
-                                                        let st = Stroke::new(1.4_f32, c);
-                                                        let cx = r.center().x;
-                                                        let cy = r.center().y;
-                                                        for dy in [-4.0_f32, 0.0, 4.0] {
-                                                            p.circle_filled(egui::pos2(cx - 5.5, cy + dy), 1.0, c);
-                                                            p.line_segment(
-                                                                [egui::pos2(cx - 2.5, cy + dy), egui::pos2(cx + 6.0, cy + dy)],
-                                                                st,
-                                                            );
-                                                        }
-                                                    },
-                                                )
-                                                .on_hover_text("Details")
-                                                .clicked()
-                                                {
-                                                    self.view_mode = ViewMode::Details;
-                                                    if self.group_by == GroupBy::Type {
-                                                        self.group_by = GroupBy::None;
-                                                        self.active_kind_filter = None;
-                                                        self.rebuild_display_rows();
-                                                    }
-                                                    self.save_current_folder_pref();
-                                                }
-
-                                                // Grid / Thumbnails icon (2x2 squares)
-                                                let grid_act = self.group_by != GroupBy::Type
-                                                    && matches!(self.view_mode, ViewMode::Thumbnails | ViewMode::Icons);
-                                                if pill_vector_btn(
-                                                    ui,
-                                                    Vec2::new(26.0, 24.0),
-                                                    grid_act,
-                                                    true,
-                                                    active_pill_bg,
-                                                    &th,
-                                                    |p, r, c| {
-                                                        let st = Stroke::new(1.3_f32, c);
-                                                        let cx = r.center().x;
-                                                        let cy = r.center().y;
-                                                        for dx in [-3.2_f32, 3.2] {
-                                                            for dy in [-3.2_f32, 3.2] {
-                                                                p.rect_stroke(
-                                                                    egui::Rect::from_center_size(
-                                                                        egui::pos2(cx + dx, cy + dy),
-                                                                        Vec2::splat(4.4),
-                                                                    ),
-                                                                    Rounding::same(1.0),
-                                                                    st,
-                                                                );
-                                                            }
-                                                        }
-                                                    },
-                                                )
-                                                .on_hover_text("Thumbnails / Grid")
-                                                .clicked()
-                                                {
-                                                    self.view_mode = ViewMode::Thumbnails;
-                                                    if self.group_by == GroupBy::Type {
-                                                        self.group_by = GroupBy::None;
-                                                        self.active_kind_filter = None;
-                                                        self.rebuild_display_rows();
-                                                    }
-                                                    self.save_current_folder_pref();
-                                                }
-
-                                                // Split View icon (columns)
-                                                if pill_vector_btn(
-                                                    ui,
-                                                    Vec2::new(26.0, 24.0),
-                                                    self.split_enabled,
-                                                    true,
-                                                    Color32::from_rgb(76, 118, 244),
-                                                    &th,
-                                                    |p, r, c| {
-                                                        let col = if self.split_enabled { Color32::WHITE } else { c };
-                                                        let st = Stroke::new(1.3_f32, col);
-                                                        let box_r = egui::Rect::from_center_size(r.center(), Vec2::new(12.5, 10.5));
-                                                        p.rect_stroke(box_r, Rounding::same(2.0), st);
-                                                        p.line_segment(
-                                                            [egui::pos2(box_r.center().x, box_r.top()), egui::pos2(box_r.center().x, box_r.bottom())],
-                                                            st,
-                                                        );
-                                                    },
-                                                )
-                                                .on_hover_text("Split View 2 Folder (Ctrl+\\)")
-                                                .clicked()
-                                                {
-                                                    self.toggle_split();
-                                                }
-
-                                                if self.split_enabled {
-                                                    if pill_vector_btn(
-                                                        ui,
-                                                        Vec2::new(24.0, 24.0),
-                                                        self.compare_enabled,
-                                                        true,
-                                                        Color32::from_rgb(122, 108, 246),
-                                                        &th,
-                                                        |p, r, c| {
-                                                            let col = if self.compare_enabled { Color32::WHITE } else { c };
-                                                            p.text(r.center(), egui::Align2::CENTER_CENTER, "⚖", egui::FontId::proportional(11.5), col);
-                                                        },
-                                                    )
-                                                    .on_hover_text("Bandingkan perbedaan 2 folder")
-                                                    .clicked()
-                                                    {
-                                                        self.compare_enabled = !self.compare_enabled;
-                                                        self.recompute_compare_maps();
-                                                    }
-                                                }
-                                            }
-
-                                            ui.menu_button(
-                                                RichText::new("⋯").size(13.0).color(th.text_secondary),
-                                                |ui| {
-                                                    for (m, label) in [
-                                                        (ViewMode::Details, "Details"),
-                                                        (ViewMode::Tiles, "Tiles"),
-                                                        (ViewMode::Icons, "Icons"),
-                                                        (ViewMode::Thumbnails, "Thumbnails"),
-                                                    ] {
-                                                        if ui
-                                                            .selectable_label(self.view_mode == m, label)
-                                                            .clicked()
-                                                        {
-                                                            self.view_mode = m;
-                                                            self.save_current_folder_pref();
-                                                            ui.close_menu();
-                                                        }
-                                                    }
-                                                    ui.separator();
-                                                    if ui
-                                                        .checkbox(
-                                                            &mut self.show_hidden,
-                                                            "Show hidden items",
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        self.rebuild_filtered_indices();
-                                                        self.rebuild_display_rows();
-                                                    }
-                                                    let mut want_win_e = self.win_e_enabled;
-                                                    if ui
-                                                        .checkbox(
-                                                            &mut want_win_e,
-                                                            "Default Explorer (Win + E & Browser)",
-                                                        )
-                                                        .changed()
-                                                    {
-                                                        if want_win_e {
-                                                            if enable_win_e_handler().is_ok() {
-                                                                self.win_e_enabled = true;
-                                                            }
-                                                        } else {
-                                                            disable_win_e_handler();
-                                                            self.win_e_enabled = false;
-                                                        }
-                                                    }
-                                                    if ui
-                                                        .button(format!("Cek Update (v{APP_VERSION})"))
-                                                        .clicked()
-                                                    {
-                                                        if self.available_update.is_some() {
-                                                            self.show_update_modal = true;
-                                                        } else if !self.update_busy {
-                                                            self.update_busy = true;
-                                                            self.update_status = Some((
-                                                                "Mengecek update...".to_string(),
-                                                                Instant::now(),
-                                                            ));
-                                                            let tx = self.update_tx.clone();
-                                                            let upd_ctx = ui.ctx().clone();
-                                                            std::thread::spawn(move || {
-                                                                let res = check_for_github_update(
-                                                                    APP_VERSION,
-                                                                );
-                                                                let _ = tx.send(
-                                                                    UpdateEvent::CheckDone(
-                                                                        res, true,
-                                                                    ),
-                                                                );
-                                                                upd_ctx.request_repaint();
-                                                            });
-                                                        }
-                                                        ui.close_menu();
-                                                    }
-                                                },
-                                            );
-                                        },
-                                    );
-                                });
-
-                            // Segmented Grouping Capsule: None | Kind | Date
-                            if !on_home {
-                                egui::Frame::none()
-                                    .fill(pill_bg)
-                                    .stroke(pill_stroke)
-                                    .rounding(Rounding::same(15.0))
-                                    .inner_margin(egui::Margin::symmetric(4.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.with_layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 2.0;
-                                                for (g, label, tip) in [
-                                                    (GroupBy::None, "None", "Tanpa pengelompokan"),
-                                                    (
-                                                        GroupBy::Type,
-                                                        "Kind",
-                                                        "Kelompokkan per jenis file (folder warna virtual)",
-                                                    ),
-                                                    (
-                                                        GroupBy::DateModified,
-                                                        "Date",
-                                                        "Kelompokkan berdasarkan tanggal",
-                                                    ),
-                                                ] {
-                                                    let is_active = self.group_by == g;
-                                                    let btn = egui::Button::new(
-                                                        RichText::new(label)
-                                                            .size(12.0)
-                                                            .strong()
-                                                            .color(if is_active {
-                                                                th.text_primary
-                                                            } else {
-                                                                th.text_secondary
-                                                            }),
-                                                    )
-                                                    .fill(if is_active {
-                                                        active_pill_bg
-                                                    } else {
-                                                        Color32::TRANSPARENT
-                                                    })
-                                                    .stroke(Stroke::NONE)
-                                                    .min_size(Vec2::new(42.0, 24.0))
-                                                    .rounding(Rounding::same(12.0));
-                                                    if ui.add(btn).on_hover_text(tip).clicked() {
-                                                        self.group_by = g;
-                                                        self.active_kind_filter = None;
-                                                        self.collapsed_groups.clear();
-                                                        self.save_current_folder_pref();
-                                                        self.rebuild_display_rows();
-                                                    }
-                                                }
-                                            },
-                                        );
-                                    });
-
-                                // Create Capsule: [New Folder | New File | Refresh] with crisp vector icons
-                                egui::Frame::none()
-                                    .fill(pill_bg)
-                                    .stroke(pill_stroke)
-                                    .rounding(Rounding::same(15.0))
-                                    .inner_margin(egui::Margin::symmetric(5.0, 2.0))
-                                    .show(ui, |ui| {
-                                        ui.with_layout(
-                                            egui::Layout::left_to_right(egui::Align::Center),
-                                            |ui| {
-                                                ui.spacing_mut().item_spacing.x = 2.0;
-                                                // New Folder vector icon
-                                                if pill_vector_btn(
-                                                    ui,
-                                                    Vec2::new(26.0, 24.0),
-                                                    false,
-                                                    true,
-                                                    active_pill_bg,
-                                                    &th,
-                                                    |p, r, c| {
-                                                        let st = Stroke::new(1.35_f32, c);
-                                                        let fr = egui::Rect::from_center_size(
-                                                            egui::pos2(r.center().x, r.center().y + 1.0),
-                                                            Vec2::new(14.0, 10.5),
-                                                        );
-                                                        p.rect_stroke(fr, Rounding::same(2.0), st);
-                                                        p.line_segment(
-                                                            [
-                                                                egui::pos2(fr.left() + 1.0, fr.top() - 2.0),
-                                                                egui::pos2(fr.left() + 6.0, fr.top() - 2.0),
-                                                            ],
-                                                            st,
-                                                        );
-                                                        // '+' inside folder
-                                                        let pc = fr.center();
-                                                        p.line_segment([egui::pos2(pc.x - 2.5, pc.y), egui::pos2(pc.x + 2.5, pc.y)], st);
-                                                        p.line_segment([egui::pos2(pc.x, pc.y - 2.5), egui::pos2(pc.x, pc.y + 2.5)], st);
-                                                    },
-                                                )
-                                                .on_hover_text("Buat Folder Baru (Ctrl+Shift+N)")
-                                                .clicked()
-                                                {
-                                                    self.create_new_folder();
-                                                }
-
-                                                // New File vector icon
-                                                if pill_vector_btn(
-                                                    ui,
-                                                    Vec2::new(26.0, 24.0),
-                                                    false,
-                                                    true,
-                                                    active_pill_bg,
-                                                    &th,
-                                                    |p, r, c| {
-                                                        let st = Stroke::new(1.35_f32, c);
-                                                        let dr = egui::Rect::from_center_size(r.center(), Vec2::new(11.0, 13.5));
-                                                        p.rect_stroke(dr, Rounding::same(2.0), st);
-                                                        let pc = egui::pos2(dr.center().x, dr.center().y + 1.0);
-                                                        p.line_segment([egui::pos2(pc.x - 2.3, pc.y), egui::pos2(pc.x + 2.3, pc.y)], st);
-                                                        p.line_segment([egui::pos2(pc.x, pc.y - 2.3), egui::pos2(pc.x, pc.y + 2.3)], st);
-                                                    },
-                                                )
-                                                .on_hover_text("Buat File Teks Baru")
-                                                .clicked()
-                                                {
-                                                    self.create_new_text_file();
-                                                }
-
-                                                // Refresh vector icon
-                                                if pill_vector_btn(
-                                                    ui,
-                                                    Vec2::new(24.0, 24.0),
-                                                    false,
-                                                    true,
-                                                    active_pill_bg,
-                                                    &th,
-                                                    |p, r, c| {
-                                                        let st = Stroke::new(1.35_f32, c);
-                                                        p.circle_stroke(r.center(), 4.8, st);
-                                                        let top = egui::pos2(r.center().x + 3.5, r.center().y - 3.5);
-                                                        p.line_segment([top, egui::pos2(top.x, top.y - 3.0)], st);
-                                                        p.line_segment([top, egui::pos2(top.x - 3.0, top.y)], st);
-                                                    },
-                                                )
-                                                .on_hover_text("Refresh (F5)")
-                                                .clicked()
-                                                {
-                                                    self.spawn_drives_refresh(ctx);
-                                                    self.refresh();
-                                                }
-                                            },
-                                        );
-                                    });
-                            } else if pill_vector_btn(
-                                ui,
-                                Vec2::new(30.0, 30.0),
-                                false,
-                                true,
-                                pill_bg,
-                                &th,
-                                |p, r, c| {
-                                    let st = Stroke::new(1.4_f32, c);
-                                    p.circle_stroke(r.center(), 5.0, st);
-                                    let top = egui::pos2(r.center().x + 3.5, r.center().y - 3.5);
-                                    p.line_segment([top, egui::pos2(top.x, top.y - 3.0)], st);
-                                    p.line_segment([top, egui::pos2(top.x - 3.0, top.y)], st);
-                                },
-                            )
-                            .on_hover_text("Refresh Home (F5)")
-                            .clicked()
-                            {
-                                self.spawn_drives_refresh(ctx);
-                                self.spawn_home_data_refresh(ctx);
-                            }
-
-                            // Draggable spacer between Title and pills
-                            let drag_w = ui.available_width().max(12.0);
-                            let (_drag_rect, drag_resp) = ui.allocate_exact_size(
-                                Vec2::new(drag_w, 28.0),
-                                Sense::click_and_drag(),
-                            );
-                            if drag_resp.drag_started() {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                            }
-                            if drag_resp.double_clicked() {
-                                toggle_maximize_active_window();
-                            }
-                        });
-                    },
-                );
-
-                // Subtle hairline divider between Row 1 and Row 2
-                let (d1, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 7.0), Sense::hover());
-                ui.painter().line_segment(
-                    [egui::pos2(d1.left(), d1.center().y), egui::pos2(d1.right(), d1.center().y)],
-                    Stroke::new(1.0_f32, hairline),
-                );
-
-                // ROW 2: Tab Strip (Color-tinted active tab + clean borderless inactive tabs + '+' + Workspace)
-                ui.allocate_ui_with_layout(
-                    Vec2::new(ui.available_width(), 28.0),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let tab_count = self.tabs.len();
-                        let mut switch_idx: Option<usize> = None;
-                        let mut close_idx: Option<usize> = None;
-                        let mut add_tab = false;
-                        for i in 0..tab_count {
-                            let is_cur = i == self.active_tab;
-                            let tab_path = if is_cur {
-                                &self.current_path
-                            } else {
-                                &self.tabs[i].current_path
-                            };
-                            let title = if is_home_path(tab_path) {
-                                "Home".to_string()
-                            } else {
-                                tab_path
-                                    .file_name()
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or_else(|| tab_path.display().to_string())
-                            };
-                            let (f_back, f_front, _) = if is_home_path(tab_path) {
-                                (Color32::from_rgb(82, 74, 214), Color32::from_rgb(112, 102, 245), FolderIconKind::Folder)
-                            } else {
-                                folder_style_for_name(&title)
-                            };
-                            let (fill, stroke) = if is_cur {
-                                let tint_bg = if th.light {
-                                    Color32::from_rgba_unmultiplied(f_front.r(), f_front.g(), f_front.b(), 36)
-                                } else {
-                                    Color32::from_rgba_unmultiplied(f_back.r(), f_back.g(), f_back.b(), 88)
-                                };
-                                let tint_border = Color32::from_rgba_unmultiplied(
-                                    f_front.r(),
-                                    f_front.g(),
-                                    f_front.b(),
-                                    if th.light { 165 } else { 195 },
-                                );
-                                (tint_bg, Stroke::new(1.1_f32, tint_border))
-                            } else {
-                                (Color32::TRANSPARENT, Stroke::NONE)
-                            };
-
-                            let mut close_hovered = false;
-                            let frame_resp = egui::Frame::none()
-                                .fill(fill)
-                                .stroke(stroke)
-                                .rounding(Rounding::same(8.0))
-                                .inner_margin(egui::Margin::symmetric(9.0, 4.0))
-                                .show(ui, |ui| {
-                                    ui.with_layout(
-                                        egui::Layout::left_to_right(egui::Align::Center),
-                                        |ui| {
-                                            ui.spacing_mut().item_spacing.x = 6.0;
-                                            let (fr, _) = ui.allocate_exact_size(
-                                                Vec2::new(15.0, 12.0),
-                                                Sense::hover(),
-                                            );
-                                            draw_mini_folder_icon(ui.painter(), fr, f_back, f_front);
-                                            let lbl = ui
-                                                .add(
-                                                    egui::Label::new(
-                                                        RichText::new(truncate_chars(&title, 18))
-                                                            .size(12.0)
-                                                            .strong()
-                                                            .color(if is_cur {
-                                                                th.text_primary
-                                                            } else {
-                                                                th.text_secondary
-                                                            }),
-                                                    )
-                                                    .selectable(false)
-                                                    .sense(Sense::click()),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            if lbl.clicked() {
-                                                switch_idx = Some(i);
-                                            }
-                                            if lbl.middle_clicked() && tab_count > 1 {
-                                                close_idx = Some(i);
-                                            }
-                                            if tab_count > 1 && is_cur {
-                                                let (crect, cresp) = ui.allocate_exact_size(
-                                                    Vec2::splat(14.0),
-                                                    Sense::click(),
-                                                );
-                                                let cresp = cresp.on_hover_cursor(
-                                                    egui::CursorIcon::PointingHand,
-                                                );
-                                                close_hovered = cresp.hovered();
-                                                if cresp.hovered() {
-                                                    ui.painter().circle_filled(
-                                                        crect.center(),
-                                                        6.5,
-                                                        th.sidebar_hover,
-                                                    );
-                                                }
-                                                let cc = crect.center();
-                                                let cstroke = Stroke::new(
-                                                    1.3_f32,
-                                                    if cresp.hovered() {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let lbl = ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!("📁 {title}"))
+                                                    .size(12.0)
+                                                    .color(if is_cur {
                                                         th.text_primary
                                                     } else {
                                                         th.text_secondary
-                                                    },
-                                                );
-                                                ui.painter().line_segment(
-                                                    [
-                                                        egui::pos2(cc.x - 2.6, cc.y - 2.6),
-                                                        egui::pos2(cc.x + 2.6, cc.y + 2.6),
-                                                    ],
-                                                    cstroke,
-                                                );
-                                                ui.painter().line_segment(
-                                                    [
-                                                        egui::pos2(cc.x + 2.6, cc.y - 2.6),
-                                                        egui::pos2(cc.x - 2.6, cc.y + 2.6),
-                                                    ],
-                                                    cstroke,
-                                                );
-                                                if cresp.clicked() {
-                                                    close_idx = Some(i);
-                                                }
-                                            }
-                                        },
-                                    );
-                                });
-                            if ui.rect_contains_pointer(frame_resp.response.rect) {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                if !is_cur {
-                                    ui.painter().rect_stroke(
-                                        frame_resp.response.rect,
-                                        Rounding::same(8.0),
-                                        pill_stroke,
-                                    );
-                                }
-                                if !close_hovered
-                                    && ui.input(|inp| inp.pointer.primary_clicked())
-                                    && switch_idx.is_none()
-                                {
-                                    switch_idx = Some(i);
-                                }
-                                if tab_count > 1
-                                    && ui.input(|inp| {
-                                        inp.pointer.button_clicked(egui::PointerButton::Middle)
-                                    })
-                                {
-                                    close_idx = Some(i);
-                                }
-                            }
-                        }
-
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("+").size(15.0).color(th.text_secondary),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text("Tab Baru (Ctrl+T)")
-                            .clicked()
-                        {
-                            add_tab = true;
-                        }
-
-                        // Right side of tab row: Workspace menu + Ctrl+L shortcut on root drives
-                        let mut load_ws_idx: Option<usize> = None;
-                        let mut del_ws_idx: Option<usize> = None;
-                        let mut save_ws_name: Option<String> = None;
-                        let mut restore_last_session = false;
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.menu_button(
-                                RichText::new("Workspace ▾")
-                                    .size(11.5)
-                                    .color(th.text_secondary),
-                                |ui| {
-                                    if ui.button("↺ Buka Sesi Terakhir").clicked() {
-                                        restore_last_session = true;
-                                        ui.close_menu();
-                                    }
-                                    ui.separator();
-                                    ui.label(
-                                        RichText::new("Simpan Tab & Split Saat Ini")
-                                            .size(11.5)
-                                            .strong()
-                                            .color(th.text_primary),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        let te = ui.add_sized(
-                                            [120.0, 22.0],
-                                            egui::TextEdit::singleline(
-                                                &mut self.workspace_name_buf,
+                                                    }),
                                             )
-                                            .hint_text("Nama workspace..."),
-                                        );
-                                        let enter = te.lost_focus()
-                                            && ui.input(|i| i.key_pressed(Key::Enter));
-                                        if (ui.button("Simpan").clicked() || enter)
-                                            && !self.workspace_name_buf.trim().is_empty()
-                                        {
-                                            save_ws_name =
-                                                Some(self.workspace_name_buf.trim().to_string());
-                                            self.workspace_name_buf.clear();
-                                            ui.close_menu();
-                                        }
-                                    });
-                                    if !self.workspaces.is_empty() {
-                                        ui.separator();
-                                        for (wi, ws) in self.workspaces.iter().enumerate() {
-                                            ui.horizontal(|ui| {
-                                                let split_tag =
-                                                    if ws.split_enabled { " ◫" } else { "" };
-                                                let lbl = format!(
-                                                    "{} ({} tab{})",
-                                                    ws.name,
-                                                    ws.tabs.len(),
-                                                    split_tag
-                                                );
-                                                if ui.button(lbl).clicked() {
-                                                    load_ws_idx = Some(wi);
-                                                    ui.close_menu();
-                                                }
-                                                if ui
-                                                    .small_button("×")
-                                                    .on_hover_text("Hapus workspace")
-                                                    .clicked()
-                                                {
-                                                    del_ws_idx = Some(wi);
-                                                }
-                                            });
-                                        }
-                                    }
-                                },
-                            );
-                            if !on_home
-                                && self.current_path.parent().is_none()
-                                && !self.address_editing
-                            {
-                                ui.add_space(6.0);
-                                let hint_lbl = ui
-                                    .add(
-                                        egui::Label::new(
-                                            RichText::new("Ctrl+L path")
-                                                .size(11.0)
-                                                .color(th.text_muted),
-                                        )
-                                        .selectable(false)
-                                        .sense(Sense::click()),
-                                    )
-                                    .on_hover_cursor(egui::CursorIcon::Text);
-                                if hint_lbl.clicked() {
-                                    self.address_editing = true;
-                                    self.focus_address = true;
-                                }
-                            }
-                        });
-
-                        if restore_last_session {
-                            if let Some(sess) = load_saved_session() {
-                                self.apply_saved_session(sess);
-                            }
-                        }
-                        if let Some(name) = save_ws_name {
-                            self.save_workspace_preset(name);
-                        }
-                        if let Some(wi) = load_ws_idx {
-                            if let Some(ws) = self.workspaces.get(wi).cloned() {
-                                self.apply_saved_session(SavedSession {
-                                    tabs: ws.tabs,
-                                    active_tab: ws.active_tab,
-                                    split_enabled: ws.split_enabled,
-                                    split_path: ws.split_path,
-                                });
-                            }
-                        }
-                        if let Some(wi) = del_ws_idx {
-                            if wi < self.workspaces.len() {
-                                self.workspaces.remove(wi);
-                                save_workspaces(&self.workspaces);
-                            }
-                        }
-                        if let Some(i) = switch_idx {
-                            self.switch_to_tab(i);
-                        }
-                        if let Some(i) = close_idx {
-                            self.close_tab(i);
-                        }
-                        if add_tab {
-                            self.open_new_tab(self.current_path.clone());
-                        }
-                    },
-                );
-
-                // ROW 3: Hairline Divider + Breadcrumb (only when path has >1 depth or editing via Ctrl+L)
-                let show_breadcrumb_row =
-                    (!on_home && self.current_path.parent().is_some())
-                        || self.focus_address
-                        || self.address_editing;
-                if show_breadcrumb_row {
-                    let (d2, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-                    ui.painter().line_segment(
-                        [egui::pos2(d2.left(), d2.center().y), egui::pos2(d2.right(), d2.center().y)],
-                        Stroke::new(1.0_f32, hairline),
-                    );
-                    if self.focus_address {
-                        self.address_editing = true;
-                    }
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(ui.available_width(), 22.0),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            if self.address_editing {
-                                let w = (ui.available_width() - 10.0).max(160.0);
-                                let addr_resp = ui.add_sized(
-                                    [w, 22.0],
-                                    egui::TextEdit::singleline(&mut self.address_input)
-                                        .hint_text("Ketik path lalu tekan Enter..."),
-                                );
-                                if self.focus_address {
-                                    addr_resp.request_focus();
-                                    self.focus_address = false;
-                                }
-                                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                    self.address_editing = false;
-                                    self.address_input = self.current_path.display().to_string();
-                                } else if addr_resp.lost_focus() {
-                                    if ui.input(|i| i.key_pressed(Key::Enter)) {
-                                        let raw = self.address_input.trim().to_string();
-                                        if raw.eq_ignore_ascii_case("home")
-                                            || raw.eq_ignore_ascii_case(HOME_PATH)
-                                        {
-                                            self.load_dir(PathBuf::from(HOME_PATH), true);
-                                        } else if !raw.is_empty() {
-                                            let p = PathBuf::from(&raw);
-                                            if raw.starts_with("\\\\") || !p.is_file() {
-                                                self.load_dir(p, true);
-                                            } else {
-                                                self.open_file(ctx, p);
-                                            }
-                                        }
-                                    }
-                                    self.address_editing = false;
-                                }
-                            } else {
-                                let mut ancestors: Vec<PathBuf> = Vec::new();
-                                let mut cur_opt = Some(self.current_path.as_path());
-                                while let Some(p) = cur_opt {
-                                    ancestors.push(p.to_path_buf());
-                                    cur_opt = p.parent();
-                                }
-                                ancestors.reverse();
-                                let total = ancestors.len();
-                                let mut jump_to: Option<PathBuf> = None;
-                                ui.spacing_mut().item_spacing.x = 5.0;
-                                for (idx, anc) in ancestors.iter().enumerate() {
-                                    let is_last = idx + 1 == total;
-                                    let seg = anc
-                                        .file_name()
-                                        .map(|n| n.to_string_lossy().into_owned())
-                                        .filter(|s| !s.is_empty())
-                                        .unwrap_or_else(|| {
-                                            anc.display()
-                                                .to_string()
-                                                .trim_end_matches('\\')
-                                                .to_string()
-                                        });
-                                    let txt = if is_last {
-                                        RichText::new(seg).size(12.0).strong().color(th.text_primary)
-                                    } else {
-                                        RichText::new(seg).size(12.0).color(th.text_secondary)
-                                    };
-                                    let lbl = ui
-                                        .add(
-                                            egui::Label::new(txt)
-                                                .selectable(false)
-                                                .sense(Sense::click()),
+                                            .selectable(false)
+                                            .sense(Sense::click()),
                                         )
                                         .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if lbl.clicked() && !is_last {
-                                        jump_to = Some(anc.clone());
+                                    if lbl.clicked() {
+                                        switch_idx = Some(i);
                                     }
-                                    if !is_last {
-                                        ui.label(
-                                            RichText::new("›").size(12.0).color(th.text_muted),
+                                    if lbl.middle_clicked() && tab_count > 1 {
+                                        close_idx = Some(i);
+                                    }
+                                    if tab_count > 1 {
+                                        let (crect, cresp) = ui.allocate_exact_size(
+                                            Vec2::splat(16.0),
+                                            Sense::click(),
                                         );
-                                    }
-                                }
-                                if let Some(target) = jump_to {
-                                    self.load_dir(target, true);
-                                }
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let hint_lbl = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new("Ctrl+L to type a path")
-                                                        .size(11.0)
-                                                        .color(th.text_muted),
-                                                )
-                                                .selectable(false)
-                                                .sense(Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::Text);
-                                        if hint_lbl.clicked() {
-                                            self.address_editing = true;
-                                            self.focus_address = true;
+                                        let cresp = cresp
+                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                        close_hovered = cresp.hovered();
+                                        if cresp.hovered() {
+                                            ui.painter().circle_filled(
+                                                crect.center(),
+                                                7.5,
+                                                th.sidebar_hover,
+                                            );
                                         }
-                                    },
+                                        let cc = crect.center();
+                                        let cstroke = Stroke::new(
+                                            1.4_f32,
+                                            if cresp.hovered() {
+                                                th.text_primary
+                                            } else {
+                                                th.text_muted
+                                            },
+                                        );
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(cc.x - 3.0, cc.y - 3.0),
+                                                egui::pos2(cc.x + 3.0, cc.y + 3.0),
+                                            ],
+                                            cstroke,
+                                        );
+                                        ui.painter().line_segment(
+                                            [
+                                                egui::pos2(cc.x + 3.0, cc.y - 3.0),
+                                                egui::pos2(cc.x - 3.0, cc.y + 3.0),
+                                            ],
+                                            cstroke,
+                                        );
+                                        if cresp.clicked() {
+                                            close_idx = Some(i);
+                                        }
+                                    }
+                                });
+                            });
+                        if ui.rect_contains_pointer(frame_resp.response.rect) {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if !close_hovered && ui.input(|inp| inp.pointer.primary_clicked()) && switch_idx.is_none() {
+                                switch_idx = Some(i);
+                            }
+                            if tab_count > 1 && ui.input(|inp| inp.pointer.button_clicked(egui::PointerButton::Middle)) {
+                                close_idx = Some(i);
+                            }
+                        }
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("+").size(13.0))
+                                .frame(false),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("New Tab (Ctrl+T)")
+                        .clicked()
+                    {
+                        add_tab = true;
+                    }
+                    ui.add_space(4.0);
+                    let mut load_ws_idx: Option<usize> = None;
+                    let mut del_ws_idx: Option<usize> = None;
+                    let mut save_ws_name: Option<String> = None;
+                    let mut restore_last_session = false;
+                    ui.menu_button(
+                        RichText::new("Workspace")
+                            .size(11.5)
+                            .color(th.text_secondary),
+                        |ui| {
+                            if ui.button("↺ Buka Sesi Terakhir").clicked() {
+                                restore_last_session = true;
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            ui.label(
+                                RichText::new("Simpan Tab & Split Saat Ini")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(th.text_primary),
+                            );
+                            ui.horizontal(|ui| {
+                                let te = ui.add_sized(
+                                    [120.0, 22.0],
+                                    egui::TextEdit::singleline(&mut self.workspace_name_buf)
+                                        .hint_text("Nama workspace..."),
                                 );
+                                let enter = te.lost_focus()
+                                    && ui.input(|i| i.key_pressed(Key::Enter));
+                                if (ui.button("Simpan").clicked() || enter)
+                                    && !self.workspace_name_buf.trim().is_empty()
+                                {
+                                    save_ws_name =
+                                        Some(self.workspace_name_buf.trim().to_string());
+                                    self.workspace_name_buf.clear();
+                                    ui.close_menu();
+                                }
+                            });
+                            if !self.workspaces.is_empty() {
+                                ui.separator();
+                                for (wi, ws) in self.workspaces.iter().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let split_tag = if ws.split_enabled { " ◫" } else { "" };
+                                        let lbl = format!(
+                                            "{} ({} tab{})",
+                                            ws.name,
+                                            ws.tabs.len(),
+                                            split_tag
+                                        );
+                                        if ui.button(lbl).clicked() {
+                                            load_ws_idx = Some(wi);
+                                            ui.close_menu();
+                                        }
+                                        if ui.small_button("×").on_hover_text("Hapus workspace").clicked() {
+                                            del_ws_idx = Some(wi);
+                                        }
+                                    });
+                                }
                             }
                         },
                     );
-                }
+                    if restore_last_session {
+                        if let Some(sess) = load_saved_session() {
+                            self.apply_saved_session(sess);
+                        }
+                    }
+                    if let Some(name) = save_ws_name {
+                        self.save_workspace_preset(name);
+                    }
+                    if let Some(wi) = load_ws_idx {
+                        if let Some(ws) = self.workspaces.get(wi).cloned() {
+                            self.apply_saved_session(SavedSession {
+                                tabs: ws.tabs,
+                                active_tab: ws.active_tab,
+                                split_enabled: ws.split_enabled,
+                                split_path: ws.split_path,
+                            });
+                        }
+                    }
+                    if let Some(wi) = del_ws_idx {
+                        if wi < self.workspaces.len() {
+                            self.workspaces.remove(wi);
+                            save_workspaces(&self.workspaces);
+                        }
+                    }
+                    if let Some(i) = switch_idx {
+                        self.switch_to_tab(i);
+                    }
+                    if let Some(i) = close_idx {
+                        self.close_tab(i);
+                    }
+                    if add_tab {
+                        self.open_new_tab(self.current_path.clone());
+                    }
+
+                    // Draggable titlebar spacer + macOS-style window controls on the right
+                    let drag_w = (ui.available_width() - 68.0).max(16.0);
+                    let (_drag_rect, drag_resp) =
+                        ui.allocate_exact_size(Vec2::new(drag_w, 22.0), Sense::click_and_drag());
+                    if drag_resp.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if drag_resp.double_clicked() {
+                        toggle_maximize_active_window();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
+                        if traffic_light_button(
+                            ui,
+                            Color32::from_rgb(255, 95, 87),
+                            WindowBtnKind::Close,
+                        )
+                        .on_hover_text("Close")
+                        .clicked()
+                        {
+                            self.save_current_app_settings();
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if traffic_light_button(
+                            ui,
+                            Color32::from_rgb(40, 200, 64),
+                            WindowBtnKind::Maximize,
+                        )
+                        .on_hover_text("Maximize / Restore")
+                        .clicked()
+                        {
+                            toggle_maximize_active_window();
+                        }
+                        if traffic_light_button(
+                            ui,
+                            Color32::from_rgb(254, 188, 46),
+                            WindowBtnKind::Minimize,
+                        )
+                        .on_hover_text("Minimize")
+                        .clicked()
+                        {
+                            minimize_active_window();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let can_back = self.history_idx > 0;
+                    let can_fwd = self.history_idx + 1 < self.history.len();
+                    let can_up = self.current_path.parent().is_some();
+
+                    if ui.add_enabled(can_back, egui::Button::new("⬅")).on_hover_text("Back (Alt+Left)").clicked() {
+                        self.navigate_back();
+                    }
+                    if ui.add_enabled(can_fwd, egui::Button::new("➡")).on_hover_text("Forward (Alt+Right)").clicked() {
+                        self.navigate_forward();
+                    }
+                    if ui.add_enabled(can_up, egui::Button::new("⬆")).on_hover_text("Up (Alt+Up)").clicked() {
+                        self.navigate_up();
+                    }
+                    if ui.button("🔄").on_hover_text("Refresh (F5)").clicked() {
+                        self.spawn_drives_refresh(ctx);
+                        if is_home_path(&self.current_path) {
+                            self.spawn_home_data_refresh(ctx);
+                        } else {
+                            self.refresh();
+                        }
+                    }
+
+                    // Address bar
+                    let on_home = is_home_path(&self.current_path) && !self.is_searching();
+                    if !on_home {
+                        if ui
+                            .button("📁+")
+                            .on_hover_text("Buat Folder Baru (Ctrl+Shift+N)")
+                            .clicked()
+                        {
+                            self.create_new_folder();
+                        }
+                    }
+                    let extra_w = if self.split_enabled {
+                        810.0
+                    } else if on_home {
+                        575.0
+                    } else {
+                        725.0
+                    };
+                    let avail = (ui.available_width() - extra_w).max(100.0);
+                    let addr_resp = ui.add_sized(
+                        [avail, 24.0],
+                        egui::TextEdit::singleline(&mut self.address_input)
+                            .hint_text("Path..."),
+                    );
+                    if self.focus_address {
+                        addr_resp.request_focus();
+                        self.focus_address = false;
+                    }
+                    if addr_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                        let raw = self.address_input.trim().to_string();
+                        if raw.eq_ignore_ascii_case("home") || raw.eq_ignore_ascii_case(HOME_PATH) {
+                            self.load_dir(PathBuf::from(HOME_PATH), true);
+                        } else if !raw.is_empty() {
+                            let p = PathBuf::from(&raw);
+                            if raw.starts_with("\\\\") || !p.is_file() {
+                                self.load_dir(p, true);
+                            } else {
+                                self.open_file(ctx, p);
+                            }
+                        }
+                    }
+
+                    // Search filter + scope toggle (Current Folder vs All Drives)
+                    let search_resp = ui.add_sized(
+                        [140.0, 24.0],
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("Search (Ctrl+F)"),
+                    );
+                    if self.focus_search {
+                        search_resp.request_focus();
+                        self.focus_search = false;
+                    }
+                    if search_resp.changed() {
+                        self.rebuild_filter();
+                    }
+                    let scope_label = if self.search_all_drives { "🌐 All" } else { "📁 Sub" };
+                    if ui
+                        .selectable_label(self.search_all_drives, scope_label)
+                        .on_hover_text("Toggle search scope: Current folder + subfolders vs All Drives")
+                        .clicked()
+                    {
+                        self.search_all_drives = !self.search_all_drives;
+                        if self.is_searching() {
+                            self.rebuild_filter();
+                        }
+                    }
+
+                    // Dedicated View menu (Details, Tiles, Icons, Thumbnails + Show hidden items)
+                    let view_label = match self.view_mode {
+                        ViewMode::Details => "View: Details",
+                        ViewMode::Tiles => "View: Tiles",
+                        ViewMode::Icons => "View: Icons",
+                        ViewMode::Thumbnails => "View: Thumbnails",
+                    };
+                    ui.menu_button(view_label, |ui| {
+                        let modes = [
+                            (ViewMode::Details, "Details"),
+                            (ViewMode::Tiles, "Tiles"),
+                            (ViewMode::Icons, "Icons"),
+                            (ViewMode::Thumbnails, "Thumbnails"),
+                        ];
+                        for (m, label) in modes {
+                            if ui.selectable_label(self.view_mode == m, label).clicked() {
+                                self.view_mode = m;
+                                self.save_current_folder_pref();
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.checkbox(&mut self.show_hidden, "Show hidden items").changed() {
+                            self.rebuild_filtered_indices();
+                            self.rebuild_display_rows();
+                        }
+                        if ui
+                            .checkbox(&mut self.light_mode, "Light mode")
+                            .changed()
+                        {
+                            self.sync_visuals(ui.ctx());
+                            apply_window_backdrop(self.light_mode);
+                            self.save_current_app_settings();
+                        }
+                        ui.separator();
+                        let mut want_win_e = self.win_e_enabled;
+                        if ui
+                            .checkbox(&mut want_win_e, "Buka dengan Win + E")
+                            .on_hover_text(
+                                "Jadikan Fast Explorer sebagai default saat menekan Win + E (bisa dimatikan kapan saja)",
+                            )
+                            .changed()
+                        {
+                            if want_win_e {
+                                if enable_win_e_handler().is_ok() {
+                                    self.win_e_enabled = true;
+                                }
+                            } else {
+                                disable_win_e_handler();
+                                self.win_e_enabled = false;
+                            }
+                        }
+                        if ui
+                            .button(format!("Cek Update (v{APP_VERSION})"))
+                            .clicked()
+                        {
+                            if self.available_update.is_some() {
+                                self.show_update_modal = true;
+                            } else if !self.update_busy {
+                                self.update_busy = true;
+                                self.update_status =
+                                    Some(("Mengecek update...".to_string(), Instant::now()));
+                                let tx = self.update_tx.clone();
+                                let upd_ctx = ui.ctx().clone();
+                                std::thread::spawn(move || {
+                                    let res = check_for_github_update(APP_VERSION);
+                                    let _ = tx.send(UpdateEvent::CheckDone(res, true));
+                                    upd_ctx.request_repaint();
+                                });
+                            }
+                            ui.close_menu();
+                        }
+                    });
+                    if !on_home {
+                        let pill_bg = if th.light {
+                            Color32::from_rgba_unmultiplied(226, 232, 240, 210)
+                        } else {
+                            Color32::from_rgba_unmultiplied(46, 48, 58, 225)
+                        };
+                        let active_bg = if th.light {
+                            Color32::from_rgb(255, 255, 255)
+                        } else {
+                            Color32::from_rgb(76, 80, 96)
+                        };
+                        egui::Frame::none()
+                            .fill(pill_bg)
+                            .rounding(Rounding::same(8.0))
+                            .inner_margin(egui::Margin::symmetric(3.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for (g, label, tip) in [
+                                    (GroupBy::None, "None", "Tanpa pengelompokan"),
+                                    (
+                                        GroupBy::Type,
+                                        "Kind",
+                                        "Kelompokkan per jenis file (folder warna virtual, file tidak dipindahkan)",
+                                    ),
+                                    (GroupBy::DateModified, "Date", "Kelompokkan berdasarkan tanggal"),
+                                ] {
+                                    let is_active = self.group_by == g;
+                                    let btn = egui::Button::new(
+                                        RichText::new(label)
+                                            .size(11.5)
+                                            .strong()
+                                            .color(if is_active {
+                                                th.text_primary
+                                            } else {
+                                                th.text_secondary
+                                            }),
+                                    )
+                                    .fill(if is_active {
+                                        active_bg
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    })
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(6.0));
+                                    if ui.add(btn).on_hover_text(tip).clicked() {
+                                        self.group_by = g;
+                                        self.active_kind_filter = None;
+                                        self.collapsed_groups.clear();
+                                        self.save_current_folder_pref();
+                                        self.rebuild_display_rows();
+                                    }
+                                }
+                            });
+                    }
+                    ui.separator();
+                    if let Some(upd) = &self.available_update {
+                        let btn = egui::Button::new(
+                            RichText::new(format!("⬇ v{}", upd.version))
+                                .size(11.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(29, 112, 236))
+                        .rounding(Rounding::same(6.0));
+                        if ui
+                            .add(btn)
+                            .on_hover_text("Update baru tersedia — klik untuk memperbarui")
+                            .clicked()
+                        {
+                            self.show_update_modal = true;
+                        }
+                    }
+                    if !on_home {
+                        if split_view_button(ui, self.split_enabled, &th)
+                            .on_hover_text("2 Folder Berdampingan / Split View (Ctrl+\\)")
+                            .clicked()
+                        {
+                            self.toggle_split();
+                        }
+                        if self.split_enabled {
+                            if ui
+                                .selectable_label(self.compare_enabled, "⚖ Compare")
+                                .on_hover_text("Bandingkan perbedaan file antara folder kiri dan kanan")
+                                .clicked()
+                            {
+                                self.compare_enabled = !self.compare_enabled;
+                                self.recompute_compare_maps();
+                            }
+                        }
+                    }
+                    if ui
+                        .selectable_label(self.show_preview_pane, "👁 Preview")
+                        .on_hover_text("Toggle Preview Pane (Space for Quick Look)")
+                        .clicked()
+                    {
+                        self.show_preview_pane = !self.show_preview_pane;
+                    }
+                    if icon_theme_button(ui, self.light_mode)
+                        .on_hover_text(if self.light_mode {
+                            "Mode Terang (klik untuk Mode Gelap)"
+                        } else {
+                            "Mode Gelap (klik untuk Mode Terang)"
+                        })
+                        .clicked()
+                    {
+                        self.light_mode = !self.light_mode;
+                        self.sync_visuals(ui.ctx());
+                        apply_window_backdrop(self.light_mode);
+                        self.save_current_app_settings();
+                    }
+                });
             });
     }
 
@@ -4262,100 +3630,6 @@ impl FastExplorerApp {
                     .stroke(Stroke::new(1.0_f32, th.sidebar_stroke)),
             )
             .show(ctx, |ui| {
-                // Full-height separated sidebar header (App branding + Home & Search bar)
-                ui.horizontal(|ui| {
-                    let (badge_r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        badge_r,
-                        Rounding::same(6.0),
-                        Color32::from_rgb(108, 96, 244),
-                    );
-                    ui.painter().text(
-                        badge_r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "⚡",
-                        egui::FontId::proportional(12.5),
-                        Color32::WHITE,
-                    );
-                    ui.label(
-                        RichText::new("Fast Explorer")
-                            .size(14.0)
-                            .strong()
-                            .color(th.text_primary),
-                    );
-                    let drag_w = ui.available_width().max(8.0);
-                    let (_dr, dresp) =
-                        ui.allocate_exact_size(Vec2::new(drag_w, 22.0), Sense::click_and_drag());
-                    if dresp.drag_started() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
-                    if dresp.double_clicked() {
-                        toggle_maximize_active_window();
-                    }
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let on_home_now = is_home_path(&self.current_path) && !self.is_searching();
-                    let home_btn = egui::Button::new(
-                        RichText::new("🏠").size(13.0).color(if on_home_now {
-                            Color32::WHITE
-                        } else {
-                            th.text_primary
-                        }),
-                    )
-                    .fill(if on_home_now {
-                        Color32::from_rgb(108, 96, 244)
-                    } else if th.light {
-                        Color32::from_rgba_unmultiplied(226, 232, 240, 210)
-                    } else {
-                        Color32::from_rgba_unmultiplied(52, 54, 66, 225)
-                    })
-                    .stroke(Stroke::NONE)
-                    .min_size(Vec2::new(28.0, 26.0))
-                    .rounding(Rounding::same(8.0));
-                    if ui.add(home_btn).on_hover_text("Home").clicked() {
-                        self.load_dir(PathBuf::from(HOME_PATH), true);
-                    }
-
-                    let sw = ui.available_width().max(90.0);
-                    let search_resp = ui.add_sized(
-                        [sw, 26.0],
-                        egui::TextEdit::singleline(&mut self.search_query)
-                            .hint_text("🔍 Search (Ctrl+F)"),
-                    );
-                    if self.focus_search {
-                        search_resp.request_focus();
-                        self.focus_search = false;
-                    }
-                    if search_resp.changed() {
-                        self.rebuild_filter();
-                    }
-                });
-                if self.is_searching() {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let scope_label = if self.search_all_drives {
-                            "🌐 All Drives"
-                        } else {
-                            "📁 Folder Ini"
-                        };
-                        if ui
-                            .selectable_label(self.search_all_drives, scope_label)
-                            .on_hover_text("Ubah cakupan pencarian: Folder ini vs Semua Drive")
-                            .clicked()
-                        {
-                            self.search_all_drives = !self.search_all_drives;
-                            self.rebuild_filter();
-                        }
-                        if ui.small_button("✕ Clear").clicked() {
-                            self.search_query.clear();
-                            self.rebuild_filter();
-                        }
-                    });
-                }
-                ui.add_space(10.0);
-
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut nav_target: Option<PathBuf> = None;
                     let mut unpin_target: Option<PathBuf> = None;
@@ -4369,9 +3643,6 @@ impl FastExplorerApp {
                     ui.add_space(4.0);
 
                     for place in &self.pinned_places {
-                        if place.label.eq_ignore_ascii_case("Home") {
-                            continue;
-                        }
                         let selected = self.current_path == place.path;
                         let (clicked, hovered, _resp) = sidebar_row(
                             ui,
@@ -8867,8 +8138,8 @@ impl eframe::App for FastExplorerApp {
         self.poll_workers(ctx);
         self.ensure_folder_size_requested();
         self.handle_shortcuts(ctx);
-        self.render_sidebar(ctx);
         self.render_top_bar(ctx);
+        self.render_sidebar(ctx);
         self.render_preview_pane(ctx);
         self.render_status_bar(ctx);
         self.render_central_panel(ctx);
