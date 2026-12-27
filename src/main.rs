@@ -3138,6 +3138,12 @@ impl FastExplorerApp {
         };
         let current_title = if is_home_path(&self.current_path) {
             "Home".to_string()
+        } else if self.current_path.parent().is_none() {
+            self.drives
+                .iter()
+                .find(|d| d.path == self.current_path)
+                .map(|d| d.label.clone())
+                .unwrap_or_else(|| self.current_path.display().to_string())
         } else {
             self.current_path
                 .file_name()
@@ -3309,18 +3315,18 @@ impl FastExplorerApp {
                                 self.save_current_app_settings();
                             }
 
-                            // Preview / Insights circle button (30x30)
+                            // Clear Preview & Insights capsule button (icon + "Preview" label)
                             let prev_fill = if self.show_preview_pane {
                                 Color32::from_rgb(76, 118, 244)
                             } else {
                                 pill_bg
                             };
                             let (pr, presp) =
-                                ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+                                ui.allocate_exact_size(Vec2::new(82.0, 30.0), Sense::click());
                             let presp = presp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            ui.painter().circle_filled(
-                                pr.center(),
-                                15.0,
+                            ui.painter().rect_filled(
+                                pr,
+                                Rounding::same(15.0),
                                 if presp.hovered() && !self.show_preview_pane {
                                     active_pill_bg
                                 } else {
@@ -3328,21 +3334,35 @@ impl FastExplorerApp {
                                 },
                             );
                             if !self.show_preview_pane {
-                                ui.painter().circle_stroke(pr.center(), 14.5, pill_stroke);
+                                ui.painter().rect_stroke(pr, Rounding::same(15.0), pill_stroke);
                             }
                             let pic_col = if self.show_preview_pane {
                                 Color32::WHITE
                             } else {
                                 th.text_primary
                             };
-                            let pr_in = egui::Rect::from_center_size(pr.center(), Vec2::new(13.0, 11.0));
-                            ui.painter().rect_stroke(pr_in, Rounding::same(2.0), Stroke::new(1.3_f32, pic_col));
+                            let pr_in = egui::Rect::from_center_size(
+                                egui::pos2(pr.left() + 17.0, pr.center().y),
+                                Vec2::new(13.0, 10.5),
+                            );
+                            ui.painter().rect_stroke(
+                                pr_in,
+                                Rounding::same(2.0),
+                                Stroke::new(1.3_f32, pic_col),
+                            );
                             ui.painter().line_segment(
                                 [
                                     egui::pos2(pr_in.right() - 4.5, pr_in.top()),
                                     egui::pos2(pr_in.right() - 4.5, pr_in.bottom()),
                                 ],
                                 Stroke::new(1.3_f32, pic_col),
+                            );
+                            ui.painter().text(
+                                egui::pos2(pr.left() + 29.0, pr.center().y),
+                                egui::Align2::LEFT_CENTER,
+                                "Preview",
+                                egui::FontId::proportional(12.0),
+                                pic_col,
                             );
                             if presp
                                 .on_hover_text("Toggle Preview & Folder Insights (Space untuk Quick Look)")
@@ -3950,7 +3970,7 @@ impl FastExplorerApp {
                             add_tab = true;
                         }
 
-                        // Right side of tab row: Workspace menu
+                        // Right side of tab row: Workspace menu + Ctrl+L shortcut on root drives
                         let mut load_ws_idx: Option<usize> = None;
                         let mut del_ws_idx: Option<usize> = None;
                         let mut save_ws_name: Option<String> = None;
@@ -4019,6 +4039,27 @@ impl FastExplorerApp {
                                     }
                                 },
                             );
+                            if !on_home
+                                && self.current_path.parent().is_none()
+                                && !self.address_editing
+                            {
+                                ui.add_space(6.0);
+                                let hint_lbl = ui
+                                    .add(
+                                        egui::Label::new(
+                                            RichText::new("Ctrl+L path")
+                                                .size(11.0)
+                                                .color(th.text_muted),
+                                        )
+                                        .selectable(false)
+                                        .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::Text);
+                                if hint_lbl.clicked() {
+                                    self.address_editing = true;
+                                    self.focus_address = true;
+                                }
+                            }
                         });
 
                         if restore_last_session {
@@ -4057,8 +4098,12 @@ impl FastExplorerApp {
                     },
                 );
 
-                // ROW 3: Hairline Divider + Breadcrumb / Editable Path
-                if !on_home || self.focus_address || self.address_editing {
+                // ROW 3: Hairline Divider + Breadcrumb (only when path has >1 depth or editing via Ctrl+L)
+                let show_breadcrumb_row =
+                    (!on_home && self.current_path.parent().is_some())
+                        || self.focus_address
+                        || self.address_editing;
+                if show_breadcrumb_row {
                     let (d2, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
                     ui.painter().line_segment(
                         [egui::pos2(d2.left(), d2.center().y), egui::pos2(d2.right(), d2.center().y)],
