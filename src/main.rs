@@ -1597,17 +1597,22 @@ impl FastExplorerApp {
             self.text_preview_cache.clear();
         }
 
+        let keep_kind_mode = self.group_by == GroupBy::Type;
         let key = path.to_string_lossy().to_lowercase();
         if let Some(pref) = self.folder_prefs.get(&key).copied() {
             self.sort_col = pref.sort_col;
             self.sort_dir = pref.sort_dir;
             self.view_mode = pref.view_mode;
-            self.group_by = pref.group_by;
+            if !keep_kind_mode {
+                self.group_by = pref.group_by;
+            }
         } else {
             self.sort_col = SortCol::Name;
             self.sort_dir = SortDir::Asc;
             self.view_mode = ViewMode::Details;
-            self.group_by = GroupBy::None;
+            if !keep_kind_mode {
+                self.group_by = GroupBy::None;
+            }
         }
         self.collapsed_groups.clear();
 
