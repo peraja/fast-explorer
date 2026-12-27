@@ -495,10 +495,11 @@ fn draw_frosted_folder_card(
     let r = rect.translate(Vec2::new(0.0, lift));
 
     let tab_top = r.top();
-    let body_top = r.top() + 13.0;
-    let tab_w = r.width() * 0.35;
+    let body_top = r.top() + 20.0;
+    let tab_w = r.width() * 0.34;
+    let back_wall = lerp_rgb(back_color, Color32::BLACK, 0.12, 255);
 
-    // 2. Back folder tab + smooth curved shoulder
+    // 2. Prominent back folder tab + smooth sloped shoulder (distinct deeper tone for 3D depth)
     let tab_rect = egui::Rect::from_min_max(
         egui::pos2(r.left(), tab_top),
         egui::pos2(r.left() + tab_w, body_top + 12.0),
@@ -507,20 +508,20 @@ fn draw_frosted_folder_card(
         tab_rect,
         Rounding {
             nw: 12.0,
-            ne: 9.0,
+            ne: 10.0,
             sw: 0.0,
             se: 0.0,
         },
-        front_color,
+        back_wall,
     );
     p.add(egui::Shape::convex_polygon(
         vec![
-            egui::pos2(r.left() + tab_w - 5.0, tab_top + 1.5),
-            egui::pos2(r.left() + tab_w + 15.0, body_top + 0.5),
-            egui::pos2(r.left() + tab_w + 15.0, body_top + 12.0),
-            egui::pos2(r.left() + tab_w - 5.0, body_top + 12.0),
+            egui::pos2(r.left() + tab_w - 6.0, tab_top + 1.5),
+            egui::pos2(r.left() + tab_w + 18.0, body_top + 0.5),
+            egui::pos2(r.left() + tab_w + 18.0, body_top + 12.0),
+            egui::pos2(r.left() + tab_w - 6.0, body_top + 12.0),
         ],
-        front_color,
+        back_wall,
         Stroke::NONE,
     ));
 
@@ -536,41 +537,50 @@ fn draw_frosted_folder_card(
             sw: 16.0,
             se: 16.0,
         },
-        front_color,
+        back_wall,
     );
 
     // 3. Peeking crisp white document cards on PDF / Folder / Other styles (inspired by Image 2)
     if matches!(icon_kind, FolderIconKind::Pdf | FolderIconKind::Folder | FolderIconKind::Other) {
-        let p_lift = if hovered { -3.0_f32 } else { 0.0 };
+        let p_lift = if hovered { -3.5_f32 } else { 0.0 };
         p.add(egui::Shape::convex_polygon(
             vec![
-                egui::pos2(r.left() + 20.0, body_top + 3.0 + p_lift),
-                egui::pos2(r.center().x + 12.0, body_top + 0.0 + p_lift),
-                egui::pos2(r.center().x + 16.0, body_top + 28.0),
-                egui::pos2(r.left() + 24.0, body_top + 28.0),
+                egui::pos2(r.left() + 18.0, body_top + 4.0 + p_lift),
+                egui::pos2(r.center().x + 14.0, body_top + 1.0 + p_lift),
+                egui::pos2(r.center().x + 18.0, body_top + 32.0),
+                egui::pos2(r.left() + 22.0, body_top + 32.0),
             ],
-            Color32::from_rgba_unmultiplied(245, 247, 252, 245),
+            Color32::from_rgba_unmultiplied(242, 245, 252, 245),
             Stroke::NONE,
         ));
         p.add(egui::Shape::convex_polygon(
             vec![
-                egui::pos2(r.center().x - 8.0, body_top + 2.0 + p_lift),
-                egui::pos2(r.right() - 18.0, body_top + 6.0 + p_lift),
-                egui::pos2(r.right() - 22.0, body_top + 30.0),
-                egui::pos2(r.center().x - 10.0, body_top + 30.0),
+                egui::pos2(r.center().x - 8.0, body_top + 3.0 + p_lift),
+                egui::pos2(r.right() - 16.0, body_top + 7.0 + p_lift),
+                egui::pos2(r.right() - 20.0, body_top + 34.0),
+                egui::pos2(r.center().x - 10.0, body_top + 34.0),
             ],
             Color32::WHITE,
             Stroke::NONE,
         ));
     }
 
-    // 4. Glossy plump front pocket with smooth 16-band vertical gradient
-    let flap_top = body_top + 15.0;
+    // 4. Glossy plump front pocket with clear 3D inner crease shadow + 16-band vertical gradient
+    let flap_top = body_top + 17.0;
     let flap = egui::Rect::from_min_max(
         egui::pos2(r.left(), flap_top),
         r.max,
     );
-    let flap_r = 15.0_f32;
+    let flap_r = 16.0_f32;
+    // Soft inner crease shadow right behind the top lip of the front pocket
+    p.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(flap.left() + 2.0, flap_top - 3.0),
+            egui::pos2(flap.right() - 2.0, flap_top + 8.0),
+        ),
+        Rounding::same(10.0),
+        Color32::from_rgba_unmultiplied(0, 0, 0, 42),
+    );
     let top_col = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.28 } else { 0.20 }, 255);
     let mid_col = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.06 } else { 0.02 }, 255);
     let bot_col = lerp_rgb(front_color, back_color, 0.55, 255);
@@ -4123,7 +4133,7 @@ impl FastExplorerApp {
                     let cols = ((avail_w + gap) / (164.0 + gap)).floor().max(1.0) as usize;
                     let card_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
                         .clamp(144.0, 210.0);
-                    let card_h = (card_w * 0.74).clamp(112.0, 148.0);
+                    let card_h = (card_w * 0.84).clamp(128.0, 162.0);
                     let tile_h = card_h + 6.0;
 
                     if !folders.is_empty() {
