@@ -1878,7 +1878,21 @@ impl FastExplorerApp {
                             self.rebuild_display_rows();
 
                             let entries = self.active_entries();
-                            if entries.is_empty() {
+                            if let Some(active_kind) = self.active_kind_filter {
+                                let next_in_kind = entries.iter().find(|e| {
+                                    !e.is_dir
+                                        && !is_actively_downloading(&e.path)
+                                        && classify_file(&e.path) == active_kind
+                                });
+                                if let Some(next_e) = next_in_kind {
+                                    self.select_single(next_e.path.clone());
+                                } else {
+                                    self.selected_path = None;
+                                    self.selected_paths.clear();
+                                    self.selection_anchor = None;
+                                    self.show_quick_look = false;
+                                }
+                            } else if entries.is_empty() {
                                 self.selected_path = None;
                                 self.selection_anchor = None;
                                 self.show_quick_look = false;
@@ -2404,13 +2418,27 @@ impl FastExplorerApp {
     }
 
     fn delete_selected_and_advance(&mut self, ctx: &egui::Context, permanent: bool) {
-        let targets: Vec<PathBuf> = if !self.selected_paths.is_empty() && !self.show_quick_look {
+        let mut targets: Vec<PathBuf> = if !self.selected_paths.is_empty() && !self.show_quick_look {
             self.selected_paths.iter().cloned().collect()
         } else if let Some(sel) = self.selected_path.clone() {
             vec![sel]
         } else {
             return;
         };
+        // Safety guard: never delete the current folder itself, any root drive,
+        // or items outside the active By-Kind virtual category.
+        targets.retain(|p| {
+            if p == &self.current_path || p.parent().is_none() {
+                return false;
+            }
+            if let Some(kind) = self.active_kind_filter {
+                return p.is_file() && classify_file(p) == kind;
+            }
+            true
+        });
+        if targets.is_empty() {
+            return;
+        }
 
         let op_name = if permanent {
             format!("Menghapus permanen {} item...", targets.len())
@@ -3961,6 +3989,9 @@ impl FastExplorerApp {
         }
         if let Some(k) = set_kind_filter {
             self.active_kind_filter = k;
+            self.selected_path = None;
+            self.selected_paths.clear();
+            self.selection_anchor = None;
         }
         if let Some(sel) = select_file_path {
             self.selected_path = Some(sel.clone());
