@@ -26,7 +26,7 @@ use fs_worker::{
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use tidy::{
     analyze_folder, build_tidy_plan, classify_file, execute_tidy_plan, is_actively_downloading,
-    undo_tidy_moves, FileKind, TidyPlanItem,
+    render_glass_folder_rgba, undo_tidy_moves, FileKind, TidyPlanItem,
 };
 use shell_win::{
     apply_window_backdrop, check_for_github_update, cleanup_old_exe_on_startup, compress_to_zip, disable_system_critical_error_popups,
@@ -193,496 +193,77 @@ fn kind_vibrant_colors(kind: FileKind) -> (Color32, Color32) {
     }
 }
 
-fn lerp_rgb(a: Color32, b: Color32, t: f32, alpha: u8) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let r = (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t).round() as u8;
-    let g = (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t).round() as u8;
-    let bl = (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(r, g, bl, alpha)
-}
-
-fn draw_folder_pocket_artwork(p: &egui::Painter, flap: egui::Rect, kind: FolderIconKind) {
-    let white_hi = Color32::from_rgba_unmultiplied(255, 255, 255, 230);
-    let white_mid = Color32::from_rgba_unmultiplied(255, 255, 255, 135);
-    let white_soft = Color32::from_rgba_unmultiplied(255, 255, 255, 62);
-    match kind {
-        FolderIconKind::Archive => {
-            // Horizontal metallic zipper track across upper pocket + ZIP tag
-            let zy = flap.top() + 14.0;
-            let zrect = egui::Rect::from_min_max(
-                egui::pos2(flap.left() + 8.0, zy - 4.0),
-                egui::pos2(flap.right() - 8.0, zy + 4.0),
-            );
-            p.rect_filled(zrect, Rounding::same(3.0), Color32::from_rgba_unmultiplied(0, 0, 0, 34));
-            let mut x = zrect.left() + 4.0;
-            let mut idx = 0;
-            while x < zrect.right() - 18.0 {
-                let ty = if idx % 2 == 0 { zy - 3.0 } else { zy };
-                p.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(x, ty), Vec2::new(3.0, 3.0)),
-                    Rounding::same(0.8),
-                    white_hi,
-                );
-                x += 4.5;
-                idx += 1;
-            }
-            // Zipper pull handle on right
-            let pull_x = zrect.right() - 13.0;
-            p.rect_filled(
-                egui::Rect::from_center_size(egui::pos2(pull_x, zy + 5.0), Vec2::new(9.0, 16.0)),
-                Rounding::same(4.0),
-                Color32::WHITE,
-            );
-            p.circle_filled(
-                egui::pos2(pull_x, zy + 9.0),
-                2.0,
-                Color32::from_rgba_unmultiplied(30, 150, 175, 220),
-            );
-            // Tiny "ZIP" tag on left
-            let tag = egui::Rect::from_min_size(egui::pos2(flap.left() + 14.0, zy + 5.0), Vec2::new(22.0, 12.0));
-            p.rect_filled(tag, Rounding::same(2.5), Color32::from_rgba_unmultiplied(255, 255, 255, 215));
-            p.text(
-                tag.center(),
-                egui::Align2::CENTER_CENTER,
-                "ZIP",
-                egui::FontId::proportional(7.5),
-                Color32::from_rgb(24, 130, 155),
-            );
-        }
-        FolderIconKind::Code => {
-            // GitHub-style contribution heatmap grid
-            let cols = 13;
-            let rows = 4;
-            let cell = 6.8_f32;
-            let gap = 2.4_f32;
-            let grid_w = cols as f32 * cell + (cols - 1) as f32 * gap;
-            let x0 = flap.center().x - grid_w * 0.5;
-            let y0 = flap.top() + 13.0;
-            for r in 0..rows {
-                for c in 0..cols {
-                    let h = ((r * 17 + c * 31 + 7) % 10) as usize;
-                    let alpha = match h {
-                        0..=2 => 42,
-                        3..=5 => 95,
-                        6..=7 => 155,
-                        _ => 225,
-                    };
-                    let cr = egui::Rect::from_min_size(
-                        egui::pos2(x0 + c as f32 * (cell + gap), y0 + r as f32 * (cell + gap)),
-                        Vec2::splat(cell),
-                    );
-                    p.rect_filled(
-                        cr,
-                        Rounding::same(1.8),
-                        Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
-                    );
-                }
-            }
-        }
-        FolderIconKind::Document => {
-            // Spiral notebook binding rings along top + crisp ruled notebook lines
-            let ring_count = 11;
-            let span = flap.width() - 28.0;
-            for i in 0..ring_count {
-                let rx = flap.left() + 14.0 + i as f32 * (span / (ring_count - 1) as f32);
-                p.circle_filled(
-                    egui::pos2(rx, flap.top() + 7.0),
-                    2.1,
-                    Color32::from_rgba_unmultiplied(120, 82, 10, 120),
-                );
-                p.line_segment(
-                    [egui::pos2(rx - 1.2, flap.top() - 2.5), egui::pos2(rx + 0.8, flap.top() + 6.5)],
-                    Stroke::new(1.7_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 232)),
-                );
-            }
-            for row in 0..4 {
-                let ly = flap.top() + 20.0 + row as f32 * 13.0;
-                p.line_segment(
-                    [egui::pos2(flap.left() + 10.0, ly), egui::pos2(flap.right() - 10.0, ly)],
-                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(150, 102, 12, 62)),
-                );
-            }
-        }
-        FolderIconKind::Image => {
-            // Dashed screenshot crop marquee with handles + dimension badge
-            let box_r = egui::Rect::from_min_max(
-                egui::pos2(flap.left() + 30.0, flap.top() + 11.0),
-                egui::pos2(flap.right() - 22.0, flap.top() + 49.0),
-            );
-            p.rect_filled(box_r, Rounding::same(2.0), Color32::from_rgba_unmultiplied(255, 255, 255, 36));
-            // Dashed outline
-            let dash = 5.0_f32;
-            let mut x = box_r.left();
-            while x < box_r.right() - 2.0 {
-                let x2 = (x + dash).min(box_r.right());
-                p.line_segment([egui::pos2(x, box_r.top()), egui::pos2(x2, box_r.top())], Stroke::new(1.2_f32, white_hi));
-                p.line_segment([egui::pos2(x, box_r.bottom()), egui::pos2(x2, box_r.bottom())], Stroke::new(1.2_f32, white_hi));
-                x += dash * 1.8;
-            }
-            let mut y = box_r.top();
-            while y < box_r.bottom() - 2.0 {
-                let y2 = (y + dash).min(box_r.bottom());
-                p.line_segment([egui::pos2(box_r.left(), y), egui::pos2(box_r.left(), y2)], Stroke::new(1.2_f32, white_hi));
-                p.line_segment([egui::pos2(box_r.right(), y), egui::pos2(box_r.right(), y2)], Stroke::new(1.2_f32, white_hi));
-                y += dash * 1.8;
-            }
-            for pt in [box_r.left_top(), box_r.right_top(), box_r.left_bottom(), box_r.right_bottom()] {
-                p.rect_filled(egui::Rect::from_center_size(pt, Vec2::splat(4.5)), Rounding::same(1.0), Color32::WHITE);
-            }
-            let badge = egui::Rect::from_center_size(
-                egui::pos2(box_r.center().x, box_r.bottom() + 1.0),
-                Vec2::new(50.0, 12.0),
-            );
-            p.rect_filled(badge, Rounding::same(3.0), Color32::from_rgba_unmultiplied(20, 26, 36, 220));
-            p.text(
-                badge.center(),
-                egui::Align2::CENTER_CENTER,
-                "1920 × 1080",
-                egui::FontId::proportional(7.5),
-                Color32::WHITE,
-            );
-        }
-        FolderIconKind::Installer => {
-            // Shipping box tape strip at top center + white shipping barcode label on right
-            let tape = egui::Rect::from_min_max(
-                egui::pos2(flap.center().x - 12.0, flap.top() - 4.0),
-                egui::pos2(flap.center().x + 12.0, flap.top() + 24.0),
-            );
-            p.rect_filled(tape, Rounding::same(2.0), Color32::from_rgba_unmultiplied(255, 255, 255, 72));
-            // Subtle corrugated vertical ribs
-            let mut rx = flap.left() + 8.0;
-            while rx < flap.right() - 8.0 {
-                p.line_segment(
-                    [egui::pos2(rx, flap.top() + 8.0), egui::pos2(rx, flap.bottom() - 8.0)],
-                    Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 16)),
-                );
-                rx += 5.0;
-            }
-            // Crisp white parcel label with barcode on right
-            let lbl = egui::Rect::from_min_max(
-                egui::pos2(flap.right() - 56.0, flap.top() + 20.0),
-                egui::pos2(flap.right() - 11.0, flap.top() + 58.0),
-            );
-            p.rect_filled(lbl, Rounding::same(4.0), Color32::from_rgba_unmultiplied(255, 255, 255, 240));
-            p.rect_filled(
-                egui::Rect::from_min_size(egui::pos2(lbl.left() + 4.0, lbl.top() + 4.0), Vec2::splat(9.0)),
-                Rounding::same(2.0),
-                Color32::from_rgb(35, 38, 46),
-            );
-            p.line_segment(
-                [egui::pos2(lbl.left() + 4.0, lbl.top() + 18.0), egui::pos2(lbl.right() - 4.0, lbl.top() + 18.0)],
-                Stroke::new(0.8_f32, Color32::from_rgb(180, 184, 192)),
-            );
-            // Barcode bars
-            let mut bx = lbl.left() + 5.0;
-            let mut bi = 0;
-            while bx < lbl.right() - 5.0 {
-                let bw = if bi % 3 == 0 { 2.0 } else { 1.1 };
-                p.rect_filled(
-                    egui::Rect::from_min_size(egui::pos2(bx, lbl.bottom() - 13.0), Vec2::new(bw, 9.0)),
-                    Rounding::ZERO,
-                    Color32::from_rgb(32, 34, 42),
-                );
-                bx += bw + 1.4;
-                bi += 1;
-            }
-        }
-        FolderIconKind::Pdf => {
-            // Crisp white PDF card badge on upper right + subtle lines
-            let card = egui::Rect::from_min_max(
-                egui::pos2(flap.right() - 50.0, flap.top() + 12.0),
-                egui::pos2(flap.right() - 12.0, flap.top() + 54.0),
-            );
-            p.rect_filled(card, Rounding::same(5.0), Color32::from_rgba_unmultiplied(255, 255, 255, 238));
-            let hdr = egui::Rect::from_min_max(
-                egui::pos2(card.left() + 4.0, card.top() + 4.0),
-                egui::pos2(card.right() - 4.0, card.top() + 17.0),
-            );
-            p.rect_filled(hdr, Rounding::same(2.5), Color32::from_rgb(220, 62, 54));
-            p.text(
-                hdr.center(),
-                egui::Align2::CENTER_CENTER,
-                "PDF",
-                egui::FontId::proportional(8.5),
-                Color32::WHITE,
-            );
-            for li in 0..3 {
-                let ly = card.top() + 23.0 + li as f32 * 5.5;
-                let lw = if li == 2 { 16.0 } else { 26.0 };
-                p.line_segment(
-                    [egui::pos2(card.left() + 6.0, ly), egui::pos2(card.left() + 6.0 + lw, ly)],
-                    Stroke::new(1.5_f32, Color32::from_rgb(200, 206, 216)),
-                );
-            }
-        }
-        FolderIconKind::Video => {
-            // Sleek cinema player card + play triangle + timeline scrub bar
-            let scr = egui::Rect::from_min_max(
-                egui::pos2(flap.left() + 16.0, flap.top() + 12.0),
-                egui::pos2(flap.right() - 16.0, flap.top() + 48.0),
-            );
-            p.rect_filled(scr, Rounding::same(6.0), Color32::from_rgba_unmultiplied(255, 255, 255, 36));
-            p.rect_stroke(scr, Rounding::same(6.0), Stroke::new(1.0_f32, white_soft));
-            // Play triangle
-            let pc = egui::pos2(scr.center().x, scr.center().y - 3.0);
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    egui::pos2(pc.x - 5.0, pc.y - 7.0),
-                    egui::pos2(pc.x + 8.0, pc.y),
-                    egui::pos2(pc.x - 5.0, pc.y + 7.0),
-                ],
-                white_hi,
-                Stroke::NONE,
-            ));
-            // Scrub bar
-            let sy = scr.bottom() - 6.0;
-            p.line_segment([egui::pos2(scr.left() + 8.0, sy), egui::pos2(scr.right() - 8.0, sy)], Stroke::new(2.0_f32, white_soft));
-            let knob_x = scr.left() + scr.width() * 0.48;
-            p.line_segment([egui::pos2(scr.left() + 8.0, sy), egui::pos2(knob_x, sy)], Stroke::new(2.2_f32, white_hi));
-            p.circle_filled(egui::pos2(knob_x, sy), 3.0, Color32::WHITE);
-        }
-        FolderIconKind::Audio => {
-            // Sleek audio waveform equalizer bars
-            let heights: [f32; 15] = [10.0, 18.0, 28.0, 16.0, 32.0, 24.0, 14.0, 34.0, 22.0, 28.0, 15.0, 26.0, 18.0, 12.0, 9.0];
-            let bar_w = 4.5_f32;
-            let gap = 4.2_f32;
-            let total_w = heights.len() as f32 * bar_w + (heights.len() - 1) as f32 * gap;
-            let x0 = flap.center().x - total_w * 0.5;
-            let cy = flap.top() + 31.0;
-            for (i, &h) in heights.iter().enumerate() {
-                let br = egui::Rect::from_center_size(
-                    egui::pos2(x0 + i as f32 * (bar_w + gap) + bar_w * 0.5, cy),
-                    Vec2::new(bar_w, h),
-                );
-                p.rect_filled(br, Rounding::same(2.2), if i % 3 == 0 { white_hi } else { white_mid });
-            }
-        }
-        FolderIconKind::Other | FolderIconKind::Folder => {
-            // Subtle frosted badge pill on upper-right (inspired by Image 2)
-            let pill = egui::Rect::from_min_size(
-                egui::pos2(flap.right() - 44.0, flap.top() + 12.0),
-                Vec2::new(32.0, 15.0),
-            );
-            p.rect_filled(pill, Rounding::same(7.5), Color32::from_rgba_unmultiplied(255, 255, 255, 58));
-            for dx in [-6.0_f32, 0.0, 6.0] {
-                p.circle_filled(egui::pos2(pill.center().x + dx, pill.center().y), 1.8, white_hi);
-            }
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
-fn draw_frosted_folder_card(
+fn draw_glass_folder_overlay(
     p: &egui::Painter,
     rect: egui::Rect,
-    back_color: Color32,
-    front_color: Color32,
-    _icon_kind: FolderIconKind,
+    tex_id: egui::TextureId,
     title: &str,
     subtitle: &str,
     footer: &str,
     hovered: bool,
 ) {
-    // 1. Soft drop shadow underneath
-    let shadow_r = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 6.0, rect.bottom() - 14.0),
-        egui::pos2(rect.right() - 6.0, rect.bottom() + 5.0),
-    );
-    p.rect_filled(
-        shadow_r,
-        Rounding::same(14.0),
-        Color32::from_rgba_unmultiplied(0, 0, 0, if hovered { 44 } else { 26 }),
-    );
-
-    let lift = if hovered { -3.0_f32 } else { 0.0 };
+    let lift = if hovered { -2.5_f32 } else { 0.0 };
     let r = rect.translate(Vec2::new(0.0, lift));
 
-    let tab_top = r.top();
-    let body_top = r.top() + 20.0;
-    let tab_w = r.width() * 0.39;
-
-    // 2. Vibrant matte back folder with tall iconic tab & smooth shoulder
-    let tab_rect = egui::Rect::from_min_max(
-        egui::pos2(r.left(), tab_top),
-        egui::pos2(r.left() + tab_w, body_top + 12.0),
-    );
-    p.rect_filled(
-        tab_rect,
-        Rounding {
-            nw: 13.0,
-            ne: 11.0,
-            sw: 0.0,
-            se: 0.0,
-        },
-        back_color,
-    );
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(r.left() + tab_w - 6.0, tab_top + 2.0),
-            egui::pos2(r.left() + tab_w + 17.0, body_top + 0.5),
-            egui::pos2(r.left() + tab_w + 17.0, body_top + 12.0),
-            egui::pos2(r.left() + tab_w - 6.0, body_top + 12.0),
-        ],
-        back_color,
-        Stroke::NONE,
-    ));
-    let back_body = egui::Rect::from_min_max(
-        egui::pos2(r.left(), body_top),
-        r.max,
-    );
-    p.rect_filled(
-        back_body,
-        Rounding {
-            nw: 4.0,
-            ne: 14.0,
-            sw: 15.0,
-            se: 15.0,
-        },
-        back_color,
+    p.image(
+        tex_id,
+        r,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
     );
 
-    // 3. Fanned white peeking cards tucked inside the folder opening
-    let flap_top = r.top() + r.height() * 0.37;
-    let c_lift = if hovered { -4.0_f32 } else { 0.0 };
-    let card_stroke = Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 22));
-
-    // Right-tilted back card
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(r.center().x + 4.0, body_top + 14.0 + c_lift),
-            egui::pos2(r.right() - 18.0, body_top + 10.0 + c_lift),
-            egui::pos2(r.right() - 12.0, flap_top + 12.0),
-            egui::pos2(r.center().x + 4.0, flap_top + 12.0),
-        ],
-        Color32::from_rgb(244, 245, 248),
-        card_stroke,
-    ));
-    // Left-tilted middle card
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(r.left() + 18.0, body_top + 13.0 + c_lift),
-            egui::pos2(r.center().x + 6.0, body_top + 17.0 + c_lift),
-            egui::pos2(r.center().x + 4.0, flap_top + 12.0),
-            egui::pos2(r.left() + 12.0, flap_top + 12.0),
-        ],
-        Color32::from_rgb(250, 250, 252),
-        card_stroke,
-    ));
-    // Center hero peeking white card with subtle rounded gray inner preview
-    let hero_pts = vec![
-        egui::pos2(r.left() + r.width() * 0.36, body_top + 5.0 + c_lift),
-        egui::pos2(r.left() + r.width() * 0.44, body_top + 4.0 + c_lift),
-        egui::pos2(r.right() - r.width() * 0.24, flap_top + 10.0),
-        egui::pos2(r.left() + r.width() * 0.16, flap_top + 10.0),
-    ];
-    p.add(egui::Shape::convex_polygon(hero_pts, Color32::WHITE, card_stroke));
-    // Inner soft gray card preview silhouette (signature detail from reference!)
-    let inner_pts = vec![
-        egui::pos2(r.left() + r.width() * 0.38, body_top + 14.0 + c_lift),
-        egui::pos2(r.left() + r.width() * 0.43, body_top + 13.5 + c_lift),
-        egui::pos2(r.right() - r.width() * 0.31, flap_top + 10.0),
-        egui::pos2(r.left() + r.width() * 0.24, flap_top + 10.0),
-    ];
-    p.add(egui::Shape::convex_polygon(
-        inner_pts,
-        Color32::from_rgb(212, 215, 220),
-        Stroke::NONE,
-    ));
-
-    // 4. Frosted Milk-Glass Front Pocket (silky white frost in center fading to vibrant folder color at edges!)
+    // Pocket geometry matches render_glass_folder_rgba (x0=12/248, x1=236/248, flap_top=84/224, y1=208/224)
     let flap = egui::Rect::from_min_max(
-        egui::pos2(r.left(), flap_top),
-        r.max,
-    );
-    let flap_r = 14.0_f32;
-    let base_glass = lerp_rgb(front_color, Color32::WHITE, 0.16, 248);
-    p.rect_filled(flap, Rounding::same(flap_r), base_glass);
-
-    // Smooth radial frosted milk-white glass sheen clipped inside the pocket
-    let inner_clip = p.clip_rect().intersect(flap.shrink(1.5));
-    let gp = p.with_clip_rect(inner_clip);
-    let glow_center = egui::pos2(
-        flap.center().x + 4.0,
-        flap.top() + flap.height() * 0.36,
-    );
-    let max_rad = flap.width() * 0.56;
-    for step in 0..11 {
-        let t = step as f32 / 10.0;
-        let rad = max_rad * (1.0 - t * 0.62);
-        let alpha = if hovered { 21 } else { 19 };
-        gp.circle_filled(
-            glow_center,
-            rad,
-            Color32::from_rgba_unmultiplied(255, 255, 255, alpha),
-        );
-    }
-    // Soft upper-left milk frost lift so title & subtitle always read super crisply
-    gp.circle_filled(
-        egui::pos2(flap.left() + flap.width() * 0.28, flap.top() + flap.height() * 0.24),
-        flap.width() * 0.36,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 78),
-    );
-    gp.circle_filled(
-        egui::pos2(flap.left() + flap.width() * 0.28, flap.top() + flap.height() * 0.24),
-        flap.width() * 0.24,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 64),
+        egui::pos2(r.left() + r.width() * (12.0 / 248.0), r.top() + r.height() * (84.0 / 224.0)),
+        egui::pos2(r.left() + r.width() * (236.0 / 248.0), r.top() + r.height() * (208.0 / 224.0)),
     );
 
-    // Subtle luminous glass border + bright top specular edge
-    p.rect_stroke(
-        flap,
-        Rounding::same(flap_r),
-        Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 195)),
-    );
-    p.line_segment(
-        [
-            egui::pos2(flap.left() + flap_r, flap.top() + 1.0),
-            egui::pos2(flap.right() - flap_r, flap.top() + 1.0),
-        ],
-        Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 240)),
-    );
-
-    // 5. Minimalist crisp dark charcoal ink typography (exact Figma reference layout)
-    let ink_primary = Color32::from_rgb(28, 30, 36);
-    let ink_secondary = Color32::from_rgba_unmultiplied(38, 40, 48, 205);
+    let ink_primary = Color32::from_rgb(26, 28, 34);
+    let ink_secondary = Color32::from_rgba_unmultiplied(36, 38, 46, 205);
     let ink_muted = Color32::from_rgba_unmultiplied(40, 42, 50, 175);
 
+    let title_sz = (r.width() * 0.108).clamp(11.5, 14.0);
+    let sub_sz = (r.width() * 0.082).clamp(9.2, 11.0);
+    let foot_sz = (r.width() * 0.068).clamp(8.0, 9.2);
+    let pad_l = r.width() * 0.075;
+
     p.text(
-        egui::pos2(flap.left() + 13.0, flap.top() + 20.0),
+        egui::pos2(flap.left() + pad_l, flap.top() + flap.height() * 0.22),
         egui::Align2::LEFT_CENTER,
         title,
-        egui::FontId::proportional(15.0),
+        egui::FontId::proportional(title_sz),
         ink_primary,
     );
     p.text(
-        egui::pos2(flap.left() + 13.0, flap.top() + 38.0),
+        egui::pos2(flap.left() + pad_l, flap.top() + flap.height() * 0.44),
         egui::Align2::LEFT_CENTER,
         subtitle,
-        egui::FontId::proportional(11.5),
+        egui::FontId::proportional(sub_sz),
         ink_secondary,
     );
 
     // Delicate top-right (i) circle badge
-    let ic = egui::pos2(flap.right() - 16.0, flap.top() + 19.0);
+    let ic = egui::pos2(flap.right() - pad_l - 3.0, flap.top() + flap.height() * 0.22);
     p.circle_stroke(
         ic,
-        7.0,
-        Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(38, 40, 48, 165)),
+        5.5,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(38, 40, 48, 165)),
     );
     p.text(
         ic,
         egui::Align2::CENTER_CENTER,
         "i",
-        egui::FontId::proportional(9.5),
+        egui::FontId::proportional(8.0),
         ink_secondary,
     );
 
-    // Bottom-left metadata footer
+    // Bottom-left metadata caption
     p.text(
-        egui::pos2(flap.left() + 13.0, flap.bottom() - 13.0),
+        egui::pos2(flap.left() + pad_l, flap.bottom() - flap.height() * 0.15),
         egui::Align2::LEFT_CENTER,
         footer,
-        egui::FontId::proportional(9.5),
+        egui::FontId::proportional(foot_sz),
         ink_muted,
     );
 }
@@ -1614,7 +1195,10 @@ impl FastExplorerApp {
 
         if self.textures.len() > 400 {
             self.textures.retain(|k, _| {
-                k.starts_with("mac:") || k.starts_with("ext:") || k.starts_with("lext:")
+                k.starts_with("mac:")
+                    || k.starts_with("ext:")
+                    || k.starts_with("lext:")
+                    || k.starts_with("gfolder:")
             });
             self.requested_icons.retain(|k| self.textures.contains_key(k));
         }
@@ -4008,6 +3592,32 @@ impl FastExplorerApp {
         });
     }
 
+    fn get_or_create_glass_folder_tex(
+        &mut self,
+        ctx: &egui::Context,
+        back: Color32,
+        front: Color32,
+    ) -> egui::TextureId {
+        let key = format!(
+            "gfolder:{},{},{}-{},{},{}",
+            back.r(),
+            back.g(),
+            back.b(),
+            front.r(),
+            front.g(),
+            front.b()
+        );
+        if let Some(tex) = self.textures.get(&key) {
+            return tex.id();
+        }
+        let (w, h, rgba) = render_glass_folder_rgba(back, front);
+        let img = ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+        let handle = ctx.load_texture(key.clone(), img, TextureOptions::LINEAR);
+        let id = handle.id();
+        self.textures.insert(key, handle);
+        id
+    }
+
     fn render_by_kind_view(&mut self, ui: &mut egui::Ui) {
         let th = self.theme();
         let mut nav_dir: Option<PathBuf> = None;
@@ -4142,14 +3752,15 @@ impl FastExplorerApp {
                 .id_salt("by_kind_grid_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
                     let avail_w = (ui.available_width() - 12.0).max(200.0);
-                    let gap = 16.0_f32;
-                    let cols = ((avail_w + gap) / (164.0 + gap)).floor().max(1.0) as usize;
+                    let gap = 12.0_f32;
+                    let cols = ((avail_w + gap) / (126.0 + gap)).floor().max(1.0) as usize;
                     let card_w = ((avail_w - gap * (cols.saturating_sub(1) as f32)) / cols as f32)
-                        .clamp(144.0, 210.0);
-                    let card_h = (card_w * 0.90).clamp(138.0, 174.0);
-                    let tile_h = card_h + 6.0;
+                        .clamp(112.0, 144.0);
+                    let card_h = (card_w * (224.0 / 248.0)).clamp(102.0, 132.0);
+                    let tile_h = card_h + 4.0;
+                    let ui_ctx = ui.ctx().clone();
 
                     if !folders.is_empty() {
                         ui.horizontal(|ui| {
@@ -4192,9 +3803,11 @@ impl FastExplorerApp {
                                     .get(&folder.path)
                                     .map(|&(b, _)| format_size(b))
                                     .unwrap_or_else(|| "Folder".to_string());
-                                let (f_back, f_front, f_icon) =
+                                let (f_back, f_front, _) =
                                     folder_style_for_name(&folder.name);
-                                let title = truncate_chars(&folder.name, 14);
+                                let tex_id =
+                                    self.get_or_create_glass_folder_tex(&ui_ctx, f_back, f_front);
+                                let title = truncate_chars(&folder.name, 12);
                                 let footer_str = format!(
                                     "Updated {}",
                                     format_timestamp(folder.modified_secs)
@@ -4202,12 +3815,10 @@ impl FastExplorerApp {
                                         .next()
                                         .unwrap_or("")
                                 );
-                                draw_frosted_folder_card(
+                                draw_glass_folder_overlay(
                                     ui.painter(),
                                     folder_rect,
-                                    f_back,
-                                    f_front,
-                                    f_icon,
+                                    tex_id,
                                     &title,
                                     &size_str,
                                     &footer_str,
@@ -4271,18 +3882,18 @@ impl FastExplorerApp {
                                     Sense::click(),
                                 );
                                 let (back_c, front_c) = kind_vibrant_colors(ks.kind);
+                                let tex_id =
+                                    self.get_or_create_glass_folder_tex(&ui_ctx, back_c, front_c);
                                 let sub_label = format!(
                                     "{} file{}",
                                     ks.count,
                                     if ks.count == 1 { "" } else { "s" },
                                 );
                                 let footer_str = format!("{} total", format_size(ks.bytes));
-                                draw_frosted_folder_card(
+                                draw_glass_folder_overlay(
                                     ui.painter(),
                                     folder_rect,
-                                    back_c,
-                                    front_c,
-                                    FolderIconKind::from(ks.kind),
+                                    tex_id,
                                     ks.kind.label(),
                                     &sub_label,
                                     &footer_str,

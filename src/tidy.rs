@@ -366,3 +366,295 @@ pub fn undo_tidy_moves(moves: &[(PathBuf, PathBuf)]) -> usize {
     }
     restored
 }
+
+#[inline]
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[inline]
+fn sdf_rounded_rect(px: f32, py: f32, x0: f32, y0: f32, x1: f32, y1: f32, r: f32) -> f32 {
+    let cx = (x0 + x1) * 0.5;
+    let cy = (y0 + y1) * 0.5;
+    let hx = (x1 - x0) * 0.5 - r;
+    let hy = (y1 - y0) * 0.5 - r;
+    let dx = (px - cx).abs() - hx;
+    let dy = (py - cy).abs() - hy;
+    let out = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+    let inn = dx.max(dy).min(0.0);
+    out + inn - r
+}
+
+#[inline]
+fn sdf_rot_rounded_rect(
+    px: f32,
+    py: f32,
+    cx: f32,
+    cy: f32,
+    half_w: f32,
+    half_h: f32,
+    angle_rad: f32,
+    r: f32,
+) -> f32 {
+    let (s, c) = angle_rad.sin_cos();
+    let rx = px - cx;
+    let ry = py - cy;
+    let lx = rx * c + ry * s;
+    let ly = -rx * s + ry * c;
+    let dx = lx.abs() - (half_w - r);
+    let dy = ly.abs() - (half_h - r);
+    let out = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+    let inn = dx.max(dy).min(0.0);
+    out + inn - r
+}
+
+#[inline]
+fn alpha_blend(dst: &mut [f32; 4], src: [f32; 4]) {
+    let sa = src[3].clamp(0.0, 1.0);
+    if sa <= 0.0001 {
+        return;
+    }
+    let da = dst[3];
+    let out_a = sa + da * (1.0 - sa);
+    if out_a <= 0.0001 {
+        *dst = [0.0; 4];
+        return;
+    }
+    for c in 0..3 {
+        dst[c] = (src[c] * sa + dst[c] * da * (1.0 - sa)) / out_a;
+    }
+    dst[3] = out_a;
+}
+
+fn box_blur_h(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, radius: usize) {
+    let denom = (radius * 2 + 1) as f32;
+    for y in 0..h {
+        let row = y * w;
+        let mut acc = [0.0_f32; 4];
+        for i in -(radius as isize)..=(radius as isize) {
+            let x = i.clamp(0, (w - 1) as isize) as usize;
+            let p = src[row + x];
+            for c in 0..4 {
+                acc[c] += p[c];
+            }
+        }
+        for x in 0..w {
+            for c in 0..4 {
+                dst[row + x][c] = acc[c] / denom;
+            }
+            let x_out = (x as isize - radius as isize).clamp(0, (w - 1) as isize) as usize;
+            let x_in = (x as isize + radius as isize + 1).clamp(0, (w - 1) as isize) as usize;
+            let po = src[row + x_out];
+            let pi = src[row + x_in];
+            for c in 0..4 {
+                acc[c] += pi[c] - po[c];
+            }
+        }
+    }
+}
+
+fn box_blur_v(src: &[[f32; 4]], dst: &mut [[f32; 4]], w: usize, h: usize, radius: usize) {
+    let denom = (radius * 2 + 1) as f32;
+    for x in 0..w {
+        let mut acc = [0.0_f32; 4];
+        for i in -(radius as isize)..=(radius as isize) {
+            let y = i.clamp(0, (h - 1) as isize) as usize;
+            let p = src[y * w + x];
+            for c in 0..4 {
+                acc[c] += p[c];
+            }
+        }
+        for y in 0..h {
+            for c in 0..4 {
+                dst[y * w + x][c] = acc[c] / denom;
+            }
+            let y_out = (y as isize - radius as isize).clamp(0, (h - 1) as isize) as usize;
+            let y_in = (y as isize + radius as isize + 1).clamp(0, (h - 1) as isize) as usize;
+            let po = src[y_out * w + x];
+            let pi = src[y_in * w + x];
+            for c in 0..4 {
+                acc[c] += pi[c] - po[c];
+            }
+        }
+    }
+}
+
+/// Generate a 2x-retina Figma-style Glassmorphism folder texture with TRUE Gaussian backdrop blur.
+/// Returns (width, height, rgba_bytes). Cached once per color on GPU for 144fps rendering.
+pub fn render_glass_folder_rgba(back: Color32, front: Color32) -> (usize, usize, Vec<u8>) {
+    let w = 248usize;
+    let h = 224usize;
+    let mut base = vec![[0.0_f32; 4]; w * h];
+
+    let br = back.r() as f32 / 255.0;
+    let bg = back.g() as f32 / 255.0;
+    let bb = back.b() as f32 / 255.0;
+    let fr = front.r() as f32 / 255.0;
+    let fg = front.g() as f32 / 255.0;
+    let fb = front.b() as f32 / 255.0;
+
+    let x0 = 12.0_f32;
+    let x1 = 236.0_f32;
+    let tab_top = 8.0_f32;
+    let body_top = 42.0_f32;
+    let y1 = 208.0_f32;
+    let flap_top = 84.0_f32;
+
+    // Pass 1: Back folder silhouette + 3 fanned white peeking cards (extending down behind the glass!)
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let idx = y * w + x;
+
+            // Smooth S-curve top contour for the folder back wall + left tab
+            let top_contour = if px < 92.0 {
+                tab_top
+            } else if px > 126.0 {
+                body_top
+            } else {
+                let t = smoothstep(92.0, 126.0, px);
+                tab_top + (body_top - tab_top) * t
+            };
+            // Rounded silhouette combining left tab + main body
+            let d_body = sdf_rounded_rect(px, py, x0, body_top, x1, y1, 22.0);
+            let d_tab = sdf_rounded_rect(px, py, x0, tab_top, 114.0, body_top + 28.0, 20.0);
+            let mut d_back = d_body.min(d_tab);
+            if px >= 92.0 && px <= 128.0 && py < body_top + 6.0 {
+                d_back = (py - top_contour).max(x0 - px).max(px - x1);
+            }
+            let back_cov = 1.0 - smoothstep(-0.8, 0.9, d_back);
+            if back_cov > 0.001 {
+                // Slight rich vertical warmth on back folder
+                let vt = ((py - tab_top) / (y1 - tab_top)).clamp(0.0, 1.0);
+                let shade = 1.04 - vt * 0.10;
+                alpha_blend(
+                    &mut base[idx],
+                    [
+                        (br * shade).clamp(0.0, 1.0),
+                        (bg * shade).clamp(0.0, 1.0),
+                        (bb * shade).clamp(0.0, 1.0),
+                        back_cov,
+                    ],
+                );
+            }
+
+            // 3 Fanned tilted white cards peeking out and extending deep behind the glass pocket!
+            // Card A (back-right tilt)
+            let d_c1 = sdf_rot_rounded_rect(px, py, 148.0, 118.0, 52.0, 56.0, 0.24, 14.0);
+            let c1_cov = 1.0 - smoothstep(-0.8, 0.9, d_c1);
+            if c1_cov > 0.001 && py > top_contour - 2.0 {
+                alpha_blend(&mut base[idx], [0.95, 0.96, 0.98, c1_cov]);
+            }
+
+            // Card B (left tilt)
+            let d_c2 = sdf_rot_rounded_rect(px, py, 96.0, 120.0, 50.0, 56.0, -0.18, 14.0);
+            let c2_sh = (1.0 - smoothstep(0.0, 7.0, d_c2)) * 0.14;
+            if c2_sh > 0.001 && c1_cov > 0.01 {
+                alpha_blend(&mut base[idx], [0.0, 0.0, 0.0, c2_sh]);
+            }
+            let c2_cov = 1.0 - smoothstep(-0.8, 0.9, d_c2);
+            if c2_cov > 0.001 {
+                alpha_blend(&mut base[idx], [0.98, 0.985, 0.995, c2_cov]);
+            }
+
+            // Card C (center hero card rising highest with soft gray inner thumbnail)
+            let d_c3 = sdf_rot_rounded_rect(px, py, 118.0, 112.0, 54.0, 62.0, -0.34, 16.0);
+            let c3_sh = (1.0 - smoothstep(0.0, 8.0, d_c3)) * 0.16;
+            if c3_sh > 0.001 && (c1_cov > 0.01 || c2_cov > 0.01) {
+                alpha_blend(&mut base[idx], [0.0, 0.0, 0.0, c3_sh]);
+            }
+            let c3_cov = 1.0 - smoothstep(-0.8, 0.9, d_c3);
+            if c3_cov > 0.001 {
+                alpha_blend(&mut base[idx], [1.0, 1.0, 1.0, c3_cov]);
+                // Inner rounded gray thumbnail shape (signature Figma detail!)
+                let d_in = sdf_rot_rounded_rect(px, py, 121.0, 122.0, 39.0, 44.0, -0.34, 11.0);
+                let in_cov = (1.0 - smoothstep(-0.8, 0.9, d_in)) * c3_cov;
+                if in_cov > 0.001 {
+                    alpha_blend(&mut base[idx], [0.81, 0.83, 0.86, in_cov]);
+                }
+            }
+        }
+    }
+
+    // Pass 2: TRUE 3-pass separable Gaussian blur of the backdrop (radius = 18px at 2x = real Figma frost!)
+    let mut blur_a = base.clone();
+    let mut blur_b = vec![[0.0_f32; 4]; w * h];
+    for _ in 0..3 {
+        box_blur_h(&blur_a, &mut blur_b, w, h, 18);
+        box_blur_v(&blur_b, &mut blur_a, w, h, 18);
+    }
+
+    // Pass 3: Composite sharp upper folder + Gaussian-blurred frosted glass front pocket + specular glass rim + drop shadow
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let py = y as f32 + 0.5;
+        for x in 0..w {
+            let px = x as f32 + 0.5;
+            let idx = y * w + x;
+            let mut pix = [0.0_f32; 4];
+
+            // Soft drop shadow underneath folder
+            let d_sh = sdf_rounded_rect(px, py, x0 + 6.0, flap_top + 10.0, x1 - 6.0, y1 + 7.0, 24.0);
+            let sh_a = (1.0 - smoothstep(-4.0, 12.0, d_sh)) * 0.22;
+            if sh_a > 0.001 {
+                alpha_blend(&mut pix, [0.0, 0.0, 0.0, sh_a]);
+            }
+
+            // Sharp back folder + peeking cards
+            alpha_blend(&mut pix, base[idx]);
+
+            // Frosted Glass Front Pocket
+            let d_flap = sdf_rounded_rect(px, py, x0, flap_top, x1, y1, 22.0);
+            let flap_cov = 1.0 - smoothstep(-0.8, 0.9, d_flap);
+            if flap_cov > 0.001 {
+                let bp = blur_a[idx];
+                // Normalize blurred RGB if alpha < 1 so edges never darken
+                let (mut gr, mut gg, mut gb) = if bp[3] > 0.05 {
+                    (bp[0], bp[1], bp[2])
+                } else {
+                    (fr, fg, fb)
+                };
+
+                // Blend gentle colored glass tint near bottom & edges + milky frost highlight in upper-center
+                let nx = ((px - x0) / (x1 - x0)).clamp(0.0, 1.0);
+                let ny = ((py - flap_top) / (y1 - flap_top)).clamp(0.0, 1.0);
+                // Distance from bottom/right warm color edge
+                let edge_tint = (ny * 0.52 + (nx - 0.5).abs() * 0.42).clamp(0.0, 0.72);
+                gr = gr * (1.0 - edge_tint * 0.55) + fr * (edge_tint * 0.55);
+                gg = gg * (1.0 - edge_tint * 0.55) + fg * (edge_tint * 0.55);
+                gb = gb * (1.0 - edge_tint * 0.55) + fb * (edge_tint * 0.55);
+
+                // Frosted white sheen strongest in upper-left/center (like glass catching overhead light)
+                let frost = (0.34 - ny * 0.22).clamp(0.06, 0.36);
+                gr = gr * (1.0 - frost) + 1.0 * frost;
+                gg = gg * (1.0 - frost) + 1.0 * frost;
+                gb = gb * (1.0 - frost) + 1.0 * frost;
+
+                // Replace inside pocket with frosted glass
+                pix = [
+                    gr * flap_cov + pix[0] * (1.0 - flap_cov),
+                    gg * flap_cov + pix[1] * (1.0 - flap_cov),
+                    gb * flap_cov + pix[2] * (1.0 - flap_cov),
+                    (flap_cov + pix[3] * (1.0 - flap_cov)).clamp(0.0, 1.0),
+                ];
+
+                // Crisp luminous frosted glass rim (brighter along top lip!)
+                if d_flap > -2.8 && d_flap < 0.8 {
+                    let rim = 1.0 - smoothstep(0.0, 2.4, (d_flap + 1.1).abs());
+                    let top_boost = if ny < 0.14 { 0.92 } else { 0.52 };
+                    alpha_blend(&mut pix, [1.0, 1.0, 1.0, rim * top_boost * flap_cov]);
+                }
+            }
+
+            let o = idx * 4;
+            out[o] = (pix[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[o + 1] = (pix[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[o + 2] = (pix[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+            out[o + 3] = (pix[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+        }
+    }
+
+    (w, h, out)
+}
