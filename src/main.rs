@@ -52,6 +52,8 @@ struct HomeDashboardData {
     downloads_new_week: usize,
     downloads_preview: Vec<FileEntry>,
     recent_files: Vec<FileEntry>,
+    added_this_week: Vec<FileEntry>,
+    large_files: Vec<FileEntry>,
 }
 
 enum UpdateEvent {
@@ -940,6 +942,14 @@ impl FastExplorerApp {
         self.dir_seq = self.next_dir_seq;
 
         if is_home_path(&path) {
+            if self.split_enabled {
+                if self.active_pane == 1 {
+                    self.swap_split_pane();
+                }
+                self.split_enabled = false;
+                self.active_pane = 0;
+                self.compare_enabled = false;
+            }
             self.loading = false;
             self.all_entries.clear();
             self.filtered_indices.clear();
@@ -1164,6 +1174,9 @@ impl FastExplorerApp {
     }
 
     fn toggle_split(&mut self) {
+        if is_home_path(&self.current_path) && !self.split_enabled {
+            return;
+        }
         if self.split_enabled {
             if self.active_pane == 1 {
                 self.swap_split_pane();
@@ -2671,7 +2684,14 @@ impl FastExplorerApp {
                     }
 
                     // Address bar
-                    let extra_w = if self.split_enabled { 750.0 } else { 665.0 };
+                    let on_home = is_home_path(&self.current_path) && !self.is_searching();
+                    let extra_w = if self.split_enabled {
+                        750.0
+                    } else if on_home {
+                        575.0
+                    } else {
+                        665.0
+                    };
                     let avail = (ui.available_width() - extra_w).max(100.0);
                     let addr_resp = ui.add_sized(
                         [avail, 24.0],
@@ -2837,20 +2857,22 @@ impl FastExplorerApp {
                             self.show_update_modal = true;
                         }
                     }
-                    if split_view_button(ui, self.split_enabled, &th)
-                        .on_hover_text("2 Folder Berdampingan / Split View (Ctrl+\\)")
-                        .clicked()
-                    {
-                        self.toggle_split();
-                    }
-                    if self.split_enabled {
-                        if ui
-                            .selectable_label(self.compare_enabled, "⚖ Compare")
-                            .on_hover_text("Bandingkan perbedaan file antara folder kiri dan kanan")
+                    if !on_home {
+                        if split_view_button(ui, self.split_enabled, &th)
+                            .on_hover_text("2 Folder Berdampingan / Split View (Ctrl+\\)")
                             .clicked()
                         {
-                            self.compare_enabled = !self.compare_enabled;
-                            self.recompute_compare_maps();
+                            self.toggle_split();
+                        }
+                        if self.split_enabled {
+                            if ui
+                                .selectable_label(self.compare_enabled, "⚖ Compare")
+                                .on_hover_text("Bandingkan perbedaan file antara folder kiri dan kanan")
+                                .clicked()
+                            {
+                                self.compare_enabled = !self.compare_enabled;
+                                self.recompute_compare_maps();
+                            }
                         }
                     }
                     if ui
@@ -3270,6 +3292,7 @@ impl FastExplorerApp {
         let mut nav_target: Option<PathBuf> = None;
         let mut open_file_target: Option<PathBuf> = None;
         let mut quick_search: Option<String> = None;
+        let mut show_custom_list: Option<(String, Vec<FileEntry>)> = None;
         let mut open_ws_idx: Option<usize> = None;
 
         let (year, month, day, weekday, hour, min) = local_calendar_now();
@@ -3290,19 +3313,19 @@ impl FastExplorerApp {
         let month_name = month_names[(month.saturating_sub(1) as usize).min(11)];
 
         let card_bg = if th.light {
-            Color32::from_rgba_unmultiplied(245, 247, 252, 230)
+            Color32::from_rgba_unmultiplied(245, 247, 252, 238)
         } else {
-            Color32::from_rgba_unmultiplied(38, 40, 48, 225)
+            Color32::from_rgba_unmultiplied(38, 40, 48, 232)
         };
         let card_border = if th.light {
-            Color32::from_rgba_unmultiplied(214, 220, 232, 210)
+            Color32::from_rgba_unmultiplied(214, 220, 232, 220)
         } else {
             Color32::from_rgba_unmultiplied(255, 255, 255, 24)
         };
         let pill_bg = if th.light {
-            Color32::from_rgba_unmultiplied(240, 243, 250, 235)
+            Color32::from_rgba_unmultiplied(240, 243, 250, 240)
         } else {
-            Color32::from_rgba_unmultiplied(44, 46, 56, 235)
+            Color32::from_rgba_unmultiplied(44, 46, 56, 240)
         };
 
         let find_place = |name: &str| -> Option<PathBuf> {
@@ -3312,8 +3335,6 @@ impl FastExplorerApp {
                 .map(|p| p.path.clone())
         };
         let downloads_dir = find_place("Downloads");
-        let documents_dir = find_place("Documents");
-        let pictures_dir = find_place("Pictures");
         let desktop_dir = find_place("Desktop");
 
         egui::ScrollArea::vertical()
@@ -3321,37 +3342,42 @@ impl FastExplorerApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let avail_w = ui.available_width();
-                let content_w = avail_w.min(860.0).max(320.0);
-                let side_pad = ((avail_w - content_w) * 0.5).max(14.0);
+                let content_w = avail_w.min(880.0).max(560.0);
+                let side_pad = ((avail_w - content_w) * 0.5).max(16.0);
 
-                ui.add_space(26.0);
+                ui.add_space(28.0);
                 ui.horizontal(|ui| {
                     ui.add_space(side_pad);
                     ui.allocate_ui_with_layout(
                         Vec2::new(content_w, 0.0),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
-                            // 1. Greeting Header
-                            ui.vertical_centered(|ui| {
-                                ui.label(
-                                    RichText::new(greeting)
-                                        .size(34.0)
-                                        .strong()
-                                        .color(th.text_primary),
-                                );
-                            });
+                            // 1. Centered Greeting
+                            let (greet_r, _) = ui.allocate_exact_size(
+                                Vec2::new(content_w, 42.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().text(
+                                greet_r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                greeting,
+                                egui::FontId::proportional(34.0),
+                                th.text_primary,
+                            );
                             ui.add_space(16.0);
 
-                            // 2. Centered Search Pill
-                            let search_w = (content_w * 0.72).clamp(280.0, 580.0);
-                            ui.vertical_centered(|ui| {
+                            // 2. Centered Search Pill (exact symmetric margins)
+                            let search_w = (content_w * 0.72).clamp(320.0, 580.0);
+                            let search_pad = ((content_w - search_w) * 0.5).max(0.0);
+                            ui.horizontal(|ui| {
+                                ui.add_space(search_pad);
                                 egui::Frame::none()
                                     .fill(pill_bg)
                                     .stroke(Stroke::new(1.2_f32, card_border))
                                     .rounding(Rounding::same(22.0))
                                     .inner_margin(egui::Margin::symmetric(16.0, 9.0))
                                     .show(ui, |ui| {
-                                        ui.set_width(search_w);
+                                        ui.set_width(search_w - 32.0);
                                         ui.horizontal(|ui| {
                                             ui.label(
                                                 RichText::new("🔍")
@@ -3361,8 +3387,8 @@ impl FastExplorerApp {
                                             let te = ui.add(
                                                 egui::TextEdit::singleline(&mut self.home_search_buf)
                                                     .frame(false)
-                                                    .desired_width((search_w - 130.0).max(120.0))
-                                                    .hint_text("Cari file atau folder di seluruh PC..."),
+                                                    .desired_width((search_w - 150.0).max(120.0))
+                                                    .hint_text("Try \"invoice\" or search files..."),
                                             );
                                             if te.lost_focus()
                                                 && ui.input(|i| i.key_pressed(Key::Enter))
@@ -3386,386 +3412,459 @@ impl FastExplorerApp {
                             });
                             ui.add_space(14.0);
 
-                            // 3. Quick Filter Pills
-                            ui.vertical_centered(|ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    let pills: [(&str, Color32, u8); 4] = [
-                                        ("Downloads", Color32::from_rgb(112, 92, 245), 0),
-                                        ("Dokumen", Color32::from_rgb(44, 148, 245), 1),
-                                        ("Gambar", Color32::from_rgb(235, 118, 45), 2),
-                                        ("PDFs", Color32::from_rgb(228, 76, 88), 3),
-                                    ];
-                                    let est_w = 4.0 * 108.0 + 24.0;
-                                    let lead = ((content_w - est_w) * 0.5).max(0.0);
-                                    ui.add_space(lead);
-                                    for (lbl, dot_col, action_id) in pills {
-                                        let resp = egui::Frame::none()
-                                            .fill(pill_bg)
-                                            .stroke(Stroke::new(1.0_f32, card_border))
-                                            .rounding(Rounding::same(16.0))
-                                            .inner_margin(egui::Margin::symmetric(12.0, 6.0))
-                                            .show(ui, |ui| {
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                                    let (dot_r, _) = ui.allocate_exact_size(
-                                                        Vec2::splat(10.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    ui.painter().circle_filled(
-                                                        dot_r.center(),
-                                                        5.0,
-                                                        dot_col,
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(lbl)
-                                                                .size(12.5)
-                                                                .strong()
-                                                                .color(th.text_primary),
-                                                        )
-                                                        .selectable(false),
-                                                    );
-                                                });
-                                            })
-                                            .response
-                                            .interact(Sense::click())
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if resp.clicked() {
-                                            match action_id {
-                                                0 => nav_target = downloads_dir.clone(),
-                                                1 => nav_target = documents_dir.clone(),
-                                                2 => nav_target = pictures_dir.clone(),
-                                                3 => quick_search = Some(".pdf".to_string()),
-                                                _ => {}
-                                            }
+                            // 3. Centered Quick Filter Pills (exact geometry matching reference)
+                            let pills: [(&str, &str, Color32, f32, u8); 4] = [
+                                ("+", "Added this week", Color32::from_rgb(112, 92, 245), 146.0, 0),
+                                ("▣", "Screenshots", Color32::from_rgb(44, 148, 245), 124.0, 1),
+                                ("▤", "Large files", Color32::from_rgb(235, 118, 45), 116.0, 2),
+                                ("📄", "PDFs", Color32::from_rgb(228, 76, 88), 88.0, 3),
+                            ];
+                            let pill_gap = 10.0;
+                            let pills_total_w: f32 =
+                                pills.iter().map(|p| p.3).sum::<f32>() + pill_gap * 3.0;
+                            let (pills_row_r, _) = ui.allocate_exact_size(
+                                Vec2::new(content_w, 32.0),
+                                Sense::hover(),
+                            );
+                            let mut px =
+                                pills_row_r.left() + ((content_w - pills_total_w) * 0.5).max(0.0);
+                            for (glyph, lbl, badge_col, pw, action_id) in pills {
+                                let pr = egui::Rect::from_min_size(
+                                    egui::pos2(px, pills_row_r.top()),
+                                    Vec2::new(pw, 30.0),
+                                );
+                                let presp = ui
+                                    .interact(pr, ui.id().with(("hpill", action_id)), Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                ui.painter().rect(
+                                    pr,
+                                    Rounding::same(15.0),
+                                    if presp.hovered() {
+                                        th.sidebar_hover
+                                    } else {
+                                        pill_bg
+                                    },
+                                    Stroke::new(1.0_f32, card_border),
+                                );
+                                let icon_r = egui::Rect::from_center_size(
+                                    egui::pos2(pr.left() + 17.0, pr.center().y),
+                                    Vec2::splat(18.0),
+                                );
+                                ui.painter().rect_filled(icon_r, Rounding::same(5.0), badge_col);
+                                ui.painter().text(
+                                    icon_r.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    glyph,
+                                    egui::FontId::proportional(10.5),
+                                    Color32::WHITE,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(icon_r.right() + 8.0, pr.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    lbl,
+                                    egui::FontId::proportional(12.0),
+                                    th.text_primary,
+                                );
+                                if presp.clicked() {
+                                    match action_id {
+                                        0 => {
+                                            show_custom_list = Some((
+                                                "Added this week".to_string(),
+                                                self.home_data.added_this_week.clone(),
+                                            ));
                                         }
-                                        ui.add_space(6.0);
+                                        1 => quick_search = Some("screenshot".to_string()),
+                                        2 => {
+                                            show_custom_list = Some((
+                                                "Large files".to_string(),
+                                                self.home_data.large_files.clone(),
+                                            ));
+                                        }
+                                        3 => quick_search = Some(".pdf".to_string()),
+                                        _ => {}
                                     }
-                                });
-                            });
-                            ui.add_space(24.0);
+                                }
+                                px += pw + pill_gap;
+                            }
+                            ui.add_space(26.0);
 
-                            // 4. WIDGETS Section (4 frosted cards)
+                            // 4. WIDGETS Section — 4 Strictly Symmetric Equal-Sized Cards
                             ui.label(
                                 RichText::new("WIDGETS")
                                     .size(11.0)
                                     .strong()
                                     .color(th.text_muted),
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
 
-                            let gap = 12.0;
-                            let cols = if content_w >= 680.0 { 4 } else { 2 };
-                            let card_w = ((content_w - gap * (cols as f32 - 1.0)) / cols as f32)
-                                .max(150.0);
-                            let card_h = 156.0;
+                            let w_gap = 14.0;
+                            let card_w = (content_w - w_gap * 3.0) / 4.0;
+                            let card_h = 164.0;
+                            let (widgets_r, _) = ui.allocate_exact_size(
+                                Vec2::new(content_w, card_h),
+                                Sense::hover(),
+                            );
+                            let card_rects: [egui::Rect; 4] = std::array::from_fn(|i| {
+                                egui::Rect::from_min_size(
+                                    egui::pos2(
+                                        widgets_r.left() + i as f32 * (card_w + w_gap),
+                                        widgets_r.top(),
+                                    ),
+                                    Vec2::new(card_w, card_h),
+                                )
+                            });
+                            for r in card_rects {
+                                ui.painter().rect(
+                                    r,
+                                    Rounding::same(16.0),
+                                    card_bg,
+                                    Stroke::new(1.0_f32, card_border),
+                                );
+                            }
 
-                            let draw_widget_frame = |ui: &mut egui::Ui,
-                                                     body: &mut dyn FnMut(&mut egui::Ui)| {
-                                egui::Frame::none()
-                                    .fill(card_bg)
-                                    .stroke(Stroke::new(1.0_f32, card_border))
-                                    .rounding(Rounding::same(16.0))
-                                    .inner_margin(egui::Margin::same(14.0))
-                                    .show(ui, |ui| {
-                                        ui.set_min_size(Vec2::new(card_w - 28.0, card_h - 28.0));
-                                        ui.set_max_size(Vec2::new(card_w - 28.0, card_h - 28.0));
-                                        body(ui);
-                                    });
-                            };
+                            let accent_link = Color32::from_rgb(122, 134, 248);
 
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                            // Card 1: TODAY
+                            {
+                                let r = card_rects[0].shrink(16.0);
+                                let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+                                p.text(
+                                    r.min,
+                                    egui::Align2::LEFT_TOP,
+                                    "TODAY",
+                                    egui::FontId::proportional(10.5),
+                                    Color32::from_rgb(232, 84, 112),
+                                );
+                                p.text(
+                                    egui::pos2(r.left(), r.top() + 24.0),
+                                    egui::Align2::LEFT_TOP,
+                                    format!("{day:02}"),
+                                    egui::FontId::proportional(38.0),
+                                    th.text_primary,
+                                );
+                                p.text(
+                                    egui::pos2(r.left() + 56.0, r.top() + 30.0),
+                                    egui::Align2::LEFT_TOP,
+                                    day_name,
+                                    egui::FontId::proportional(13.0),
+                                    th.text_primary,
+                                );
+                                p.text(
+                                    egui::pos2(r.left() + 56.0, r.top() + 48.0),
+                                    egui::Align2::LEFT_TOP,
+                                    format!("{month_name} {year}"),
+                                    egui::FontId::proportional(12.0),
+                                    th.text_secondary,
+                                );
+                                p.text(
+                                    egui::pos2(r.left(), r.bottom() - 16.0),
+                                    egui::Align2::LEFT_TOP,
+                                    format!("{hour:02}:{min:02} WITA"),
+                                    egui::FontId::proportional(12.0),
+                                    th.text_muted,
+                                );
+                            }
 
-                                // Widget 1: TODAY
-                                draw_widget_frame(ui, &mut |ui| {
-                                    ui.label(
-                                        RichText::new("HARI INI")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(Color32::from_rgb(232, 84, 112)),
-                                    );
-                                    ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!("{day:02}"))
-                                                .size(36.0)
-                                                .strong()
-                                                .color(th.text_primary),
-                                        );
-                                        ui.vertical(|ui| {
-                                            ui.add_space(4.0);
-                                            ui.label(
-                                                RichText::new(day_name)
-                                                    .size(13.0)
-                                                    .strong()
-                                                    .color(th.text_primary),
-                                            );
-                                            ui.label(
-                                                RichText::new(format!("{month_name} {year}"))
-                                                    .size(12.0)
-                                                    .color(th.text_secondary),
-                                            );
-                                        });
-                                    });
-                                    ui.add_space(16.0);
-                                    ui.label(
-                                        RichText::new(format!("{hour:02}:{min:02} WITA"))
-                                            .size(12.5)
-                                            .color(th.text_muted),
-                                    );
-                                });
-
-                                // Widget 2: DOWNLOADS INBOX
+                            // Card 2: DOWNLOADS INBOX
+                            {
+                                let r = card_rects[1].shrink(16.0);
                                 let dl_count = self.home_data.downloads_new_week;
                                 let dl_preview: Vec<FileEntry> =
                                     self.home_data.downloads_preview.clone();
-                                draw_widget_frame(ui, &mut |ui| {
-                                    ui.label(
-                                        RichText::new("DOWNLOADS")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(Color32::from_rgb(56, 152, 245)),
+                                {
+                                    let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+                                    p.text(
+                                        r.min,
+                                        egui::Align2::LEFT_TOP,
+                                        "DOWNLOADS INBOX",
+                                        egui::FontId::proportional(10.5),
+                                        Color32::from_rgb(56, 152, 245),
                                     );
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        ui.label(
-                                            RichText::new(format!("{dl_count}"))
-                                                .size(28.0)
-                                                .strong()
-                                                .color(th.text_primary),
+                                    p.text(
+                                        egui::pos2(r.left(), r.top() + 22.0),
+                                        egui::Align2::LEFT_TOP,
+                                        format!("{dl_count}"),
+                                        egui::FontId::proportional(28.0),
+                                        th.text_primary,
+                                    );
+                                    let count_w = if dl_count >= 100 {
+                                        56.0
+                                    } else if dl_count >= 10 {
+                                        40.0
+                                    } else {
+                                        24.0
+                                    };
+                                    p.text(
+                                        egui::pos2(r.left() + count_w, r.top() + 33.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "new this week",
+                                        egui::FontId::proportional(11.5),
+                                        th.text_secondary,
+                                    );
+                                }
+                                // 4 mini file tiles aligned horizontally
+                                let icon_y = r.top() + 66.0;
+                                let tile_sz = 30.0;
+                                let tile_gap = 7.0;
+                                for (idx, item) in dl_preview.iter().take(4).enumerate() {
+                                    let tr = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            r.left() + idx as f32 * (tile_sz + tile_gap),
+                                            icon_y,
+                                        ),
+                                        Vec2::splat(tile_sz),
+                                    );
+                                    let tresp = ui
+                                        .interact(tr, ui.id().with(("dl_mini", idx)), Sense::click())
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(&item.name);
+                                    ui.painter().rect(
+                                        tr,
+                                        Rounding::same(7.0),
+                                        pill_bg,
+                                        Stroke::new(1.0_f32, card_border),
+                                    );
+                                    if let Some(tex) =
+                                        self.get_or_request_icon(item, IconKind::Small)
+                                    {
+                                        ui.painter().image(
+                                            tex.id(),
+                                            tr.shrink(4.0),
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
                                         );
-                                        ui.label(
-                                            RichText::new("baru minggu ini")
-                                                .size(11.5)
-                                                .color(th.text_secondary),
-                                        );
-                                    });
-                                    ui.add_space(6.0);
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for item in dl_preview.iter().take(4) {
-                                            if let Some(tex) =
-                                                self.get_or_request_icon(item, IconKind::Small)
-                                            {
-                                                let r = ui
-                                                    .image((tex.id(), Vec2::splat(24.0)))
-                                                    .on_hover_text(&item.name);
-                                                if r.clicked() {
-                                                    open_file_target = Some(item.path.clone());
-                                                }
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(12.0);
-                                    let link = ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new("Buka Downloads ›")
-                                                    .size(12.0)
-                                                    .color(Color32::from_rgb(108, 126, 248)),
-                                            )
-                                            .selectable(false)
-                                            .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                    if link.clicked() {
-                                        nav_target = downloads_dir.clone();
                                     }
-                                });
+                                    if tresp.clicked() {
+                                        open_file_target = Some(item.path.clone());
+                                    }
+                                }
+                                let link_r = egui::Rect::from_min_size(
+                                    egui::pos2(r.left(), r.bottom() - 18.0),
+                                    Vec2::new(r.width(), 18.0),
+                                );
+                                let lresp = ui
+                                    .interact(link_r, ui.id().with("dl_open_link"), Sense::click())
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                ui.painter().text(
+                                    link_r.min,
+                                    egui::Align2::LEFT_TOP,
+                                    "Open Downloads ›",
+                                    egui::FontId::proportional(12.0),
+                                    accent_link,
+                                );
+                                if lresp.clicked() {
+                                    nav_target = downloads_dir.clone();
+                                }
+                            }
 
-                                // Widget 3: DISK SPACE (Ring Gauge)
+                            // Card 3: DISK SPACE
+                            {
+                                let r = card_rects[2].shrink(16.0);
                                 let primary_drive = self
                                     .drives
                                     .iter()
                                     .find(|d| d.total_bytes > 0)
                                     .cloned();
-                                draw_widget_frame(ui, &mut |ui| {
-                                    ui.label(
-                                        RichText::new("DISK SPACE")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(Color32::from_rgb(138, 114, 248)),
+                                let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(r));
+                                p.text(
+                                    r.min,
+                                    egui::Align2::LEFT_TOP,
+                                    "DISK SPACE",
+                                    egui::FontId::proportional(10.5),
+                                    Color32::from_rgb(138, 114, 248),
+                                );
+                                if let Some(drv) = &primary_drive {
+                                    let used = drv.total_bytes.saturating_sub(drv.free_bytes);
+                                    let frac =
+                                        (used as f32 / drv.total_bytes as f32).clamp(0.0, 1.0);
+                                    let pct = (frac * 100.0).round() as u32;
+                                    let ring_center = egui::pos2(r.left() + 26.0, r.top() + 58.0);
+                                    paint_ring_gauge(
+                                        &p,
+                                        ring_center,
+                                        22.0,
+                                        frac,
+                                        th.light,
+                                        &format!("{pct}%"),
+                                        th.text_primary,
                                     );
-                                    ui.add_space(6.0);
-                                    if let Some(drv) = &primary_drive {
-                                        let used = drv.total_bytes.saturating_sub(drv.free_bytes);
-                                        let frac = (used as f32 / drv.total_bytes as f32)
-                                            .clamp(0.0, 1.0);
-                                        let pct = (frac * 100.0).round() as u32;
-                                        ui.horizontal(|ui| {
-                                            let (ring_r, _) = ui.allocate_exact_size(
-                                                Vec2::splat(48.0),
-                                                Sense::hover(),
-                                            );
-                                            paint_ring_gauge(
-                                                ui.painter(),
-                                                ring_r.center(),
-                                                20.0,
-                                                frac,
-                                                th.light,
-                                                &format!("{pct}%"),
-                                                th.text_primary,
-                                            );
-                                            ui.add_space(4.0);
-                                            ui.vertical(|ui| {
-                                                ui.label(
-                                                    RichText::new(format_drive_gb(drv.free_bytes))
-                                                        .size(15.0)
-                                                        .strong()
-                                                        .color(th.text_primary),
-                                                );
-                                                ui.label(
-                                                    RichText::new("tersedia")
-                                                        .size(11.5)
-                                                        .color(th.text_secondary),
-                                                );
-                                            });
-                                        });
-                                        ui.add_space(10.0);
-                                        let link = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(format!("Buka {} ›", drv.label))
-                                                        .size(12.0)
-                                                        .color(Color32::from_rgb(108, 126, 248)),
-                                                )
-                                                .truncate()
-                                                .selectable(false)
-                                                .sense(Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if link.clicked() {
-                                            nav_target = Some(drv.path.clone());
-                                        }
-                                    } else {
-                                        ui.label(
-                                            RichText::new("Memuat drive...")
-                                                .size(12.0)
-                                                .color(th.text_muted),
-                                        );
+                                    p.text(
+                                        egui::pos2(r.left() + 62.0, r.top() + 40.0),
+                                        egui::Align2::LEFT_TOP,
+                                        format_drive_gb(drv.free_bytes),
+                                        egui::FontId::proportional(15.0),
+                                        th.text_primary,
+                                    );
+                                    p.text(
+                                        egui::pos2(r.left() + 62.0, r.top() + 60.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "free",
+                                        egui::FontId::proportional(12.0),
+                                        th.text_secondary,
+                                    );
+                                    let link_r = egui::Rect::from_min_size(
+                                        egui::pos2(r.left(), r.bottom() - 18.0),
+                                        Vec2::new(r.width(), 18.0),
+                                    );
+                                    let lresp = ui
+                                        .interact(
+                                            link_r,
+                                            ui.id().with("disk_open_link"),
+                                            Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    p.text(
+                                        link_r.min,
+                                        egui::Align2::LEFT_TOP,
+                                        format!("Open {} ›", drv.label),
+                                        egui::FontId::proportional(12.0),
+                                        accent_link,
+                                    );
+                                    if lresp.clicked() {
+                                        nav_target = Some(drv.path.clone());
                                     }
-                                });
+                                } else {
+                                    p.text(
+                                        egui::pos2(r.left(), r.top() + 36.0),
+                                        egui::Align2::LEFT_TOP,
+                                        "Loading...",
+                                        egui::FontId::proportional(12.0),
+                                        th.text_muted,
+                                    );
+                                }
+                            }
 
-                                // Widget 4: WORKSPACES & PINNED
+                            // Card 4: QUICK ACCESS / DRIVES
+                            {
+                                let r = card_rects[3].shrink(16.0);
                                 let ws_list = self.workspaces.clone();
                                 let pins_list = self.custom_pins.clone();
                                 let extra_drives: Vec<SidebarPlace> = self
                                     .drives
                                     .iter()
                                     .filter(|d| d.total_bytes > 0)
-                                    .skip(1)
-                                    .take(2)
+                                    .take(3)
                                     .cloned()
                                     .collect();
-                                draw_widget_frame(ui, &mut |ui| {
-                                    ui.label(
-                                        RichText::new("AKSES CEPAT")
-                                            .size(10.5)
-                                            .strong()
-                                            .color(Color32::from_rgb(238, 168, 46)),
+                                ui.painter()
+                                    .with_clip_rect(ui.clip_rect().intersect(r))
+                                    .text(
+                                        r.min,
+                                        egui::Align2::LEFT_TOP,
+                                        "QUICK ACCESS",
+                                        egui::FontId::proportional(10.5),
+                                        Color32::from_rgb(238, 168, 46),
                                     );
-                                    ui.add_space(6.0);
-                                    let mut shown = 0;
-                                    for (wi, ws) in ws_list.iter().take(2).enumerate() {
-                                        let r = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(format!("◫ {}", ws.name))
-                                                        .size(12.5)
-                                                        .color(th.text_primary),
-                                                )
-                                                .truncate()
-                                                .selectable(false)
-                                                .sense(Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if r.clicked() {
-                                            open_ws_idx = Some(wi);
-                                        }
-                                        ui.add_space(3.0);
-                                        shown += 1;
-                                    }
-                                    for pin in pins_list.iter().take(3 - shown) {
-                                        let name = pin
-                                            .file_name()
-                                            .map(|n| n.to_string_lossy().into_owned())
-                                            .unwrap_or_else(|| pin.display().to_string());
-                                        let r = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(format!("📌 {name}"))
-                                                        .size(12.5)
-                                                        .color(th.text_primary),
-                                                )
-                                                .truncate()
-                                                .selectable(false)
-                                                .sense(Sense::click()),
-                                            )
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if r.clicked() {
-                                            nav_target = Some(pin.clone());
-                                        }
-                                        ui.add_space(3.0);
-                                        shown += 1;
-                                    }
-                                    for drv in &extra_drives {
-                                        if shown >= 3 {
-                                            break;
-                                        }
-                                        let r = ui
-                                            .add(
-                                                egui::Label::new(
-                                                    RichText::new(format!(
-                                                        "💾 {} ({} free)",
-                                                        drv.label,
-                                                        format_drive_gb(drv.free_bytes)
-                                                    ))
-                                                    .size(12.0)
+                                let list_r = egui::Rect::from_min_max(
+                                    egui::pos2(r.left(), r.top() + 24.0),
+                                    r.max,
+                                );
+                                let mut q_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(list_r)
+                                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                                );
+                                q_ui.set_clip_rect(ui.clip_rect().intersect(list_r));
+                                q_ui.spacing_mut().item_spacing.y = 7.0;
+                                let mut shown = 0;
+                                for (wi, ws) in ws_list.iter().take(2).enumerate() {
+                                    let resp = q_ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!("◫  {}", ws.name))
+                                                    .size(12.5)
                                                     .color(th.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(false)
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        open_ws_idx = Some(wi);
+                                    }
+                                    shown += 1;
+                                }
+                                for pin in pins_list.iter().take(4 - shown) {
+                                    let name = pin
+                                        .file_name()
+                                        .map(|n| n.to_string_lossy().into_owned())
+                                        .unwrap_or_else(|| pin.display().to_string());
+                                    let resp = q_ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!("📌  {name}"))
+                                                    .size(12.5)
+                                                    .color(th.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(false)
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        nav_target = Some(pin.clone());
+                                    }
+                                    shown += 1;
+                                }
+                                for drv in &extra_drives {
+                                    if shown >= 4 {
+                                        break;
+                                    }
+                                    let resp = q_ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "💾  {}  ({})",
+                                                    drv.label,
+                                                    format_drive_gb(drv.free_bytes)
+                                                ))
+                                                .size(12.0)
+                                                .color(th.text_secondary),
+                                            )
+                                            .truncate()
+                                            .selectable(false)
+                                            .sense(Sense::click()),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if resp.clicked() {
+                                        nav_target = Some(drv.path.clone());
+                                    }
+                                    shown += 1;
+                                }
+                                if shown == 0 {
+                                    if let Some(desk) = &desktop_dir {
+                                        let resp = q_ui
+                                            .add(
+                                                egui::Label::new(
+                                                    RichText::new("🖥  Desktop ›")
+                                                        .size(12.5)
+                                                        .color(accent_link),
                                                 )
-                                                .truncate()
                                                 .selectable(false)
                                                 .sense(Sense::click()),
                                             )
                                             .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                        if r.clicked() {
-                                            nav_target = Some(drv.path.clone());
-                                        }
-                                        ui.add_space(3.0);
-                                        shown += 1;
-                                    }
-                                    if shown == 0 {
-                                        if let Some(desk) = &desktop_dir {
-                                            let r = ui
-                                                .add(
-                                                    egui::Label::new(
-                                                        RichText::new("🖥 Buka Desktop ›")
-                                                            .size(12.5)
-                                                            .color(th.text_primary),
-                                                    )
-                                                    .selectable(false)
-                                                    .sense(Sense::click()),
-                                                )
-                                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                            if r.clicked() {
-                                                nav_target = Some(desk.clone());
-                                            }
+                                        if resp.clicked() {
+                                            nav_target = Some(desk.clone());
                                         }
                                     }
-                                });
-                            });
+                                }
+                            }
 
-                            ui.add_space(24.0);
+                            ui.add_space(26.0);
 
-                            // 5. RECENT FILES Section
+                            // 5. RECENT FILES Section — 6 Strictly Symmetric Cards
                             ui.label(
-                                RichText::new("TERBARU")
+                                RichText::new("RECENT")
                                     .size(11.0)
                                     .strong()
                                     .color(th.text_muted),
                             );
-                            ui.add_space(8.0);
+                            ui.add_space(10.0);
 
                             let recents = self.home_data.recent_files.clone();
                             if recents.is_empty() {
@@ -3775,95 +3874,108 @@ impl FastExplorerApp {
                                         .color(th.text_muted),
                                 );
                             } else {
-                                let tile_gap = 12.0;
-                                let tile_cols = (content_w / 138.0).floor().clamp(3.0, 6.0) as usize;
-                                let tile_w = ((content_w - tile_gap * (tile_cols as f32 - 1.0))
-                                    / tile_cols as f32)
-                                    .max(105.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing = Vec2::splat(tile_gap);
-                                    for entry in recents.iter().take(tile_cols * 2) {
-                                        let tex = self
-                                            .get_or_request_icon(entry, IconKind::Thumbnail)
-                                            .map(|t| t.id());
-                                        let (rect, resp) = ui.allocate_exact_size(
-                                            Vec2::new(tile_w, 132.0),
+                                let tile_gap = 14.0;
+                                let tile_cols = 6usize;
+                                let tile_w = (content_w - tile_gap * (tile_cols as f32 - 1.0))
+                                    / tile_cols as f32;
+                                let thumb_h = (tile_w * 0.82).clamp(76.0, 108.0);
+                                let tile_h = thumb_h + 44.0;
+                                let (rec_row_r, _) = ui.allocate_exact_size(
+                                    Vec2::new(content_w, tile_h),
+                                    Sense::hover(),
+                                );
+                                for (idx, entry) in recents.iter().take(tile_cols).enumerate() {
+                                    let rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            rec_row_r.left() + idx as f32 * (tile_w + tile_gap),
+                                            rec_row_r.top(),
+                                        ),
+                                        Vec2::new(tile_w, tile_h),
+                                    );
+                                    let resp = ui
+                                        .interact(
+                                            rect,
+                                            ui.id().with(("rec_tile", idx)),
                                             Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(entry.path.display().to_string());
+                                    let thumb_rect = egui::Rect::from_min_size(
+                                        rect.min,
+                                        Vec2::new(tile_w, thumb_h),
+                                    );
+                                    ui.painter().rect(
+                                        thumb_rect,
+                                        Rounding::same(14.0),
+                                        if resp.hovered() {
+                                            th.sidebar_hover
+                                        } else {
+                                            card_bg
+                                        },
+                                        Stroke::new(1.0_f32, card_border),
+                                    );
+                                    if let Some(tex) =
+                                        self.get_or_request_icon(entry, IconKind::Thumbnail)
+                                    {
+                                        let img_sz = (thumb_h * 0.62).clamp(44.0, 64.0);
+                                        let img_r = egui::Rect::from_center_size(
+                                            thumb_rect.center(),
+                                            Vec2::splat(img_sz),
                                         );
-                                        let resp = resp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(entry.path.display().to_string());
-                                        let thumb_rect = egui::Rect::from_min_size(
-                                            rect.min,
-                                            Vec2::new(tile_w, 86.0),
+                                        ui.painter().image(
+                                            tex.id(),
+                                            img_r,
+                                            egui::Rect::from_min_max(
+                                                egui::pos2(0.0, 0.0),
+                                                egui::pos2(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
                                         );
-                                        ui.painter().rect(
-                                            thumb_rect,
-                                            Rounding::same(12.0),
-                                            if resp.hovered() {
-                                                th.sidebar_hover
-                                            } else {
-                                                card_bg
-                                            },
-                                            Stroke::new(1.0_f32, card_border),
-                                        );
-                                        if let Some(id) = tex {
-                                            let img_r = egui::Rect::from_center_size(
-                                                thumb_rect.center(),
-                                                Vec2::splat(56.0),
-                                            );
-                                            ui.painter().image(
-                                                id,
-                                                img_r,
-                                                egui::Rect::from_min_max(
-                                                    egui::pos2(0.0, 0.0),
-                                                    egui::pos2(1.0, 1.0),
-                                                ),
-                                                Color32::WHITE,
-                                            );
-                                        }
-                                        let name_rect = egui::Rect::from_min_size(
-                                            egui::pos2(rect.left() + 2.0, thumb_rect.bottom() + 6.0),
-                                            Vec2::new(tile_w - 4.0, 18.0),
-                                        );
-                                        let mut n_ui = ui.new_child(
-                                            egui::UiBuilder::new().max_rect(name_rect),
-                                        );
-                                        n_ui.add(
-                                            egui::Label::new(
-                                                RichText::new(&entry.name)
-                                                    .size(12.0)
-                                                    .strong()
-                                                    .color(th.text_primary),
-                                            )
-                                            .truncate()
-                                            .selectable(false),
-                                        );
-                                        let time_str = format_timestamp(entry.modified_secs);
-                                        ui.painter().text(
-                                            egui::pos2(rect.left() + 2.0, thumb_rect.bottom() + 26.0),
+                                    }
+                                    let name_rect = egui::Rect::from_min_size(
+                                        egui::pos2(rect.left() + 2.0, thumb_rect.bottom() + 7.0),
+                                        Vec2::new(tile_w - 4.0, 16.0),
+                                    );
+                                    let mut n_ui = ui.new_child(
+                                        egui::UiBuilder::new().max_rect(name_rect),
+                                    );
+                                    n_ui.set_clip_rect(ui.clip_rect().intersect(name_rect));
+                                    n_ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&entry.name)
+                                                .size(12.0)
+                                                .strong()
+                                                .color(th.text_primary),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                    let time_str = format_timestamp(entry.modified_secs);
+                                    ui.painter()
+                                        .with_clip_rect(ui.clip_rect().intersect(rect))
+                                        .text(
+                                            egui::pos2(rect.left() + 2.0, thumb_rect.bottom() + 25.0),
                                             egui::Align2::LEFT_TOP,
                                             &time_str,
                                             egui::FontId::proportional(10.5),
                                             th.text_muted,
                                         );
-                                        if resp.clicked() {
-                                            open_file_target = Some(entry.path.clone());
-                                        }
-                                        resp.context_menu(|ui| {
-                                            if ui.button("Open").clicked() {
-                                                open_file_target = Some(entry.path.clone());
-                                                ui.close_menu();
-                                            }
-                                            if ui.button("Buka folder lokasi").clicked() {
-                                                if let Some(par) = entry.path.parent() {
-                                                    nav_target = Some(par.to_path_buf());
-                                                }
-                                                ui.close_menu();
-                                            }
-                                        });
+                                    if resp.clicked() {
+                                        open_file_target = Some(entry.path.clone());
                                     }
-                                });
+                                    resp.context_menu(|ui| {
+                                        if ui.button("Open").clicked() {
+                                            open_file_target = Some(entry.path.clone());
+                                            ui.close_menu();
+                                        }
+                                        if ui.button("Buka folder lokasi").clicked() {
+                                            if let Some(par) = entry.path.parent() {
+                                                nav_target = Some(par.to_path_buf());
+                                            }
+                                            ui.close_menu();
+                                        }
+                                    });
+                                }
                             }
                             ui.add_space(20.0);
                         },
@@ -3871,7 +3983,13 @@ impl FastExplorerApp {
                 });
             });
 
-        if let Some(q) = quick_search {
+        if let Some((label, list)) = show_custom_list {
+            self.search_query = label;
+            self.search_results = list;
+            self.search_total_matches = self.search_results.len();
+            self.rebuild_filtered_indices();
+            self.rebuild_display_rows();
+        } else if let Some(q) = quick_search {
             self.search_all_drives = true;
             self.search_query = q;
             self.rebuild_filter();
@@ -7729,6 +7847,24 @@ fn collect_home_dashboard_data(places: &[SidebarPlace]) -> HomeDashboardData {
     dl_files.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs));
     dl_files.truncate(4);
     data.downloads_preview = dl_files;
+
+    let mut week_files: Vec<FileEntry> = all_recent
+        .iter()
+        .filter(|e| e.modified_secs >= week_cutoff)
+        .cloned()
+        .collect();
+    week_files.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs));
+    week_files.truncate(100);
+    data.added_this_week = week_files;
+
+    let mut large: Vec<FileEntry> = all_recent
+        .iter()
+        .filter(|e| e.size >= 5 * 1024 * 1024)
+        .cloned()
+        .collect();
+    large.sort_by(|a, b| b.size.cmp(&a.size));
+    large.truncate(100);
+    data.large_files = large;
 
     all_recent.sort_by(|a, b| b.modified_secs.cmp(&a.modified_secs));
     all_recent.truncate(12);
