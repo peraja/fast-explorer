@@ -51,6 +51,14 @@ fn is_home_path(path: &Path) -> bool {
     path == Path::new(HOME_PATH)
 }
 
+#[inline]
+fn fit_aspect_size(tex_sz: Vec2, max_w: f32, max_h: f32) -> Vec2 {
+    let w = tex_sz.x.max(1.0);
+    let h = tex_sz.y.max(1.0);
+    let scale = (max_w / w).min(max_h / h);
+    Vec2::new((w * scale).max(1.0), (h * scale).max(1.0))
+}
+
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let mut chars = s.chars();
     let out: String = chars.by_ref().take(max_chars).collect();
@@ -2334,7 +2342,7 @@ impl FastExplorerApp {
         let (key, want_thumb, large, thumb_size, pdf_page) = match kind {
             IconKind::Small => (&entry.small_icon_key, false, false, 0, 0),
             IconKind::LargeIcon => (&entry.large_icon_key, false, true, 0, 0),
-            IconKind::Thumbnail => (&entry.thumb_key, true, true, 96, 0),
+            IconKind::Thumbnail => (&entry.thumb_key, true, true, 192, 0),
             IconKind::Preview => {
                 if is_pdf {
                     pdf_key = format!("prev:{}:p{}", entry.path.display(), self.pdf_page);
@@ -4911,10 +4919,14 @@ impl FastExplorerApp {
                                     if let Some(tex) =
                                         self.get_or_request_icon(entry, IconKind::Thumbnail)
                                     {
-                                        let img_sz = (thumb_h * 0.62).clamp(44.0, 64.0);
+                                        let draw_sz = fit_aspect_size(
+                                            tex.size_vec2(),
+                                            (thumb_rect.width() - 18.0).max(40.0),
+                                            (thumb_h - 14.0).max(40.0),
+                                        );
                                         let img_r = egui::Rect::from_center_size(
                                             thumb_rect.center(),
-                                            Vec2::splat(img_sz),
+                                            draw_sz,
                                         );
                                         ui.painter().image(
                                             tex.id(),
@@ -5612,7 +5624,9 @@ impl FastExplorerApp {
                                 break;
                             };
                             let is_selected = self.selected_paths.contains(&entry.path);
-                            let tex_id = self.get_or_request_icon(&entry, icon_kind).map(|t| t.id());
+                            let tex_info = self
+                                .get_or_request_icon(&entry, icon_kind)
+                                .map(|t| (t.id(), t.size_vec2()));
 
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(tile_w - 6.0, tile_h - 6.0),
@@ -5665,12 +5679,23 @@ impl FastExplorerApp {
                             }
 
                             let is_cut = self.clipboard_cut && self.clipboard_paths.contains(&entry.path);
-                            // Draw icon centered horizontally
-                            let icon_rect = egui::Rect::from_center_size(
-                                egui::pos2(rect.center().x, rect.top() + 10.0 + icon_size * 0.5),
-                                Vec2::splat(icon_size),
-                            );
-                            if let Some(id) = tex_id {
+                            let slot_bottom = rect.top() + 10.0 + icon_size;
+                            // Draw icon/thumbnail preserving its natural aspect ratio (bottom-aligned like Windows Explorer)
+                            if let Some((id, tex_sz)) = tex_info {
+                                let max_w = if use_thumbnails && !entry.is_dir {
+                                    (rect.width() - 12.0).max(icon_size)
+                                } else {
+                                    icon_size
+                                };
+                                let max_h = icon_size;
+                                let draw_sz = fit_aspect_size(tex_sz, max_w, max_h);
+                                let icon_rect = egui::Rect::from_min_size(
+                                    egui::pos2(
+                                        rect.center().x - draw_sz.x * 0.5,
+                                        slot_bottom - draw_sz.y,
+                                    ),
+                                    draw_sz,
+                                );
                                 let tint = if is_cut {
                                     Color32::from_rgba_unmultiplied(255, 255, 255, 115)
                                 } else {
@@ -5682,6 +5707,20 @@ impl FastExplorerApp {
                                     egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                                     tint,
                                 );
+                                if use_thumbnails && !entry.is_dir && is_image_path(&entry.path) {
+                                    ui.painter().rect_stroke(
+                                        icon_rect,
+                                        Rounding::same(2.0),
+                                        Stroke::new(
+                                            1.0_f32,
+                                            if th.light {
+                                                Color32::from_rgba_unmultiplied(0, 0, 0, 28)
+                                            } else {
+                                                Color32::from_rgba_unmultiplied(255, 255, 255, 32)
+                                            },
+                                        ),
+                                    );
+                                }
                             }
 
                             // Draw filename centered horizontally (up to 2 lines with ellipsis)
@@ -5705,7 +5744,7 @@ impl FastExplorerApp {
                             job.wrap.max_rows = 2;
                             job.wrap.break_anywhere = true;
                             let galley = ui.fonts(|f| f.layout_job(job));
-                            let text_pos = egui::pos2(rect.center().x, icon_rect.bottom() + 6.0);
+                            let text_pos = egui::pos2(rect.center().x, slot_bottom + 6.0);
                             ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(text_pos, galley, text_color);
 
                             if resp.clicked() {
@@ -5817,9 +5856,9 @@ impl FastExplorerApp {
                                 break;
                             };
                             let is_selected = self.selected_paths.contains(&entry.path);
-                            let tex_id = self
+                            let tex_info = self
                                 .get_or_request_icon(&entry, IconKind::Thumbnail)
-                                .map(|t| t.id());
+                                .map(|t| (t.id(), t.size_vec2()));
 
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(tile_w - 8.0, tile_h - 6.0),
@@ -5878,10 +5917,22 @@ impl FastExplorerApp {
                             );
                             tile_ui.set_clip_rect(ui.clip_rect().intersect(rect));
                             tile_ui.add_space(8.0);
-                            if let Some(id) = tex_id {
-                                tile_ui.image((id, Vec2::splat(tile_icon_sz)));
-                            } else {
-                                tile_ui.add_space(tile_icon_sz);
+                            let (slot_r, _) = tile_ui.allocate_exact_size(
+                                Vec2::splat(tile_icon_sz),
+                                Sense::hover(),
+                            );
+                            if let Some((id, tex_sz)) = tex_info {
+                                let draw_sz = fit_aspect_size(tex_sz, tile_icon_sz, tile_icon_sz);
+                                let img_r = egui::Rect::from_center_size(slot_r.center(), draw_sz);
+                                tile_ui.painter().image(
+                                    id,
+                                    img_r,
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(0.0, 0.0),
+                                        egui::pos2(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
+                                );
                             }
                             tile_ui.add_space(8.0);
 
