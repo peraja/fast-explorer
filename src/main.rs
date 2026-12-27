@@ -5930,52 +5930,6 @@ impl FastExplorerApp {
             )
             .show(ctx, |ui| {
                 let on_home = is_home_path(&self.current_path) && !self.is_searching();
-                if !on_home {
-                    let pill_bg = if th.light {
-                        Color32::from_rgba_unmultiplied(226, 232, 240, 210)
-                    } else {
-                        Color32::from_rgba_unmultiplied(44, 46, 56, 225)
-                    };
-                    let active_bg = if th.light {
-                        Color32::WHITE
-                    } else {
-                        Color32::from_rgb(76, 80, 96)
-                    };
-                    ui.horizontal(|ui| {
-                        egui::Frame::none()
-                            .fill(pill_bg)
-                            .rounding(Rounding::same(8.0))
-                            .inner_margin(egui::Margin::symmetric(3.0, 2.0))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.x = 2.0;
-                                for (is_ins, label) in [(true, "Insights"), (false, "File")] {
-                                    let active = self.preview_show_insights == is_ins;
-                                    let btn = egui::Button::new(
-                                        RichText::new(label)
-                                            .size(11.5)
-                                            .strong()
-                                            .color(if active {
-                                                th.text_primary
-                                            } else {
-                                                th.text_secondary
-                                            }),
-                                    )
-                                    .fill(if active {
-                                        active_bg
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    })
-                                    .stroke(Stroke::NONE)
-                                    .rounding(Rounding::same(6.0));
-                                    if ui.add(btn).clicked() {
-                                        self.preview_show_insights = is_ins;
-                                    }
-                                }
-                            });
-                    });
-                    ui.add_space(8.0);
-                }
-
                 let show_insights = !on_home
                     && (self.preview_show_insights || self.selected_path.is_none());
                 if show_insights {
@@ -6026,7 +5980,6 @@ impl FastExplorerApp {
                             .unwrap_or(false);
                     let mut open_tidy = false;
                     let mut do_undo = false;
-                    let mut jump_kind: Option<FileKind> = None;
 
                     egui::ScrollArea::vertical()
                         .id_salt("preview_insights_scroll")
@@ -6093,17 +6046,10 @@ impl FastExplorerApp {
                                 };
                                 for ks in &kinds_list {
                                     let row_w = ui.available_width().max(160.0);
-                                    let (rect, resp) = ui.allocate_exact_size(
+                                    let (rect, _resp) = ui.allocate_exact_size(
                                         Vec2::new(row_w, 30.0),
-                                        Sense::click(),
+                                        Sense::hover(),
                                     );
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(
-                                            rect.expand2(Vec2::new(4.0, 2.0)),
-                                            Rounding::same(6.0),
-                                            th.row_hover,
-                                        );
-                                    }
                                     let accent = ks.kind.accent();
                                     ui.painter().circle_filled(
                                         egui::pos2(rect.left() + 6.0, rect.top() + 9.0),
@@ -6135,9 +6081,6 @@ impl FastExplorerApp {
                                         Vec2::new(track.width() * frac, track.height()),
                                     );
                                     ui.painter().rect_filled(fill_r, Rounding::same(2.5), accent);
-                                    if resp.clicked() {
-                                        jump_kind = Some(ks.kind);
-                                    }
                                     ui.add_space(4.0);
                                 }
                             }
@@ -6193,12 +6136,6 @@ impl FastExplorerApp {
                             }
                         });
 
-                    if let Some(k) = jump_kind {
-                        self.active_kind_filter = Some(k);
-                        self.selected_path = None;
-                        self.selected_paths.clear();
-                        self.selection_anchor = None;
-                    }
                     if open_tidy {
                         let (plan, skipped) =
                             build_tidy_plan(&self.current_path, &self.all_entries);
