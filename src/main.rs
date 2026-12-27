@@ -25,9 +25,8 @@ use fs_worker::{
 };
 use indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use tidy::{
-    analyze_folder, build_tidy_plan, classify_file, execute_tidy_plan, is_actively_downloading,
-    render_glass_folder_rgba, scan_folder_deep_progressive, undo_tidy_moves, DeepFolderInsights,
-    FileKind, TidyPlanItem,
+    analyze_folder, classify_file, is_actively_downloading, render_glass_folder_rgba,
+    scan_folder_deep_progressive, DeepFolderInsights, FileKind,
 };
 use shell_win::{
     apply_window_backdrop, check_for_github_update, cleanup_old_exe_on_startup, compress_to_zip, disable_system_critical_error_popups,
@@ -663,14 +662,12 @@ struct FastExplorerApp {
     wallpaper_tex: Option<TextureHandle>,
     screen_size: (f32, f32),
 
-    // By-Kind virtual view, Folder Insights & 1-click Tidy with Undo
+    // By-Kind virtual view & Folder Insights
     active_kind_filter: Option<FileKind>,
     preview_show_insights: bool,
     deep_insights_seq: Arc<AtomicU64>,
     deep_insights_cache: HashMap<PathBuf, DeepFolderInsights>,
     last_deep_insights_req: Option<PathBuf>,
-    tidy_plan: Option<(PathBuf, Vec<TidyPlanItem>, usize)>,
-    last_tidy_undo: Option<(PathBuf, Vec<(PathBuf, PathBuf)>)>,
 }
 
 impl FastExplorerApp {
@@ -889,8 +886,6 @@ impl FastExplorerApp {
             deep_insights_seq: Arc::new(AtomicU64::new(0)),
             deep_insights_cache: HashMap::new(),
             last_deep_insights_req: None,
-            tidy_plan: None,
-            last_tidy_undo: None,
         };
 
         // Load embedded macOS-style folder & drive icons (zero external dependencies)
@@ -5968,8 +5963,6 @@ impl FastExplorerApp {
                             .map(|s| s.to_string())
                             .unwrap_or_else(|| self.current_path.display().to_string())
                     };
-                    let mut open_tidy = false;
-                    let mut do_undo = false;
                     let mut jump_kind: Option<FileKind> = None;
 
                     egui::ScrollArea::vertical()
@@ -6086,54 +6079,6 @@ impl FastExplorerApp {
                                 }
                             }
 
-                            if shallow.active_downloads > 0 {
-                                ui.add_space(4.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "⏳ {} file sedang diunduh — tidak disentuh Tidy",
-                                        shallow.active_downloads
-                                    ))
-                                    .size(11.0)
-                                    .color(th.text_secondary),
-                                );
-                            }
-
-                            let tidy_enabled = shallow.loose_file_count > shallow.active_downloads;
-                            if tidy_enabled {
-                                ui.add_space(12.0);
-                                let tidy_btn = egui::Button::new(
-                                    RichText::new(format!(
-                                        "✨ Tidy {}...",
-                                        truncate_chars(&folder_name, 16)
-                                    ))
-                                    .size(13.0)
-                                    .strong()
-                                    .color(Color32::WHITE),
-                                )
-                                .fill(Color32::from_rgb(122, 108, 246))
-                                .min_size(Vec2::new(ui.available_width(), 34.0))
-                                .rounding(Rounding::same(9.0));
-                                if ui.add(tidy_btn).clicked() {
-                                    open_tidy = true;
-                                }
-                            }
-
-                            if let Some((undo_dir, moves)) = &self.last_tidy_undo {
-                                if undo_dir == &self.current_path && !moves.is_empty() {
-                                    ui.add_space(6.0);
-                                    let undo_btn = egui::Button::new(
-                                        RichText::new(format!("↺ Undo Tidy ({} files)", moves.len()))
-                                            .size(12.0)
-                                            .strong()
-                                            .color(th.text_primary),
-                                    )
-                                    .min_size(Vec2::new(ui.available_width(), 28.0))
-                                    .rounding(Rounding::same(8.0));
-                                    if ui.add(undo_btn).clicked() {
-                                        do_undo = true;
-                                    }
-                                }
-                            }
                         });
 
                     if let Some(k) = jump_kind {
@@ -6141,23 +6086,6 @@ impl FastExplorerApp {
                         self.active_kind_filter = Some(k);
                         self.save_current_folder_pref();
                         self.rebuild_display_rows();
-                    }
-                    if open_tidy {
-                        let (plan, skipped) =
-                            build_tidy_plan(&self.current_path, &self.all_entries);
-                        self.tidy_plan = Some((self.current_path.clone(), plan, skipped));
-                    }
-                    if do_undo {
-                        if let Some((_, moves)) = self.last_tidy_undo.take() {
-                            let restored = undo_tidy_moves(&moves);
-                            self.deep_insights_cache.remove(&self.current_path);
-                            self.last_deep_insights_req = None;
-                            self.update_status = Some((
-                                format!("↺ Undo Tidy: {restored} file dikembalikan."),
-                                Instant::now(),
-                            ));
-                            self.refresh();
-                        }
                     }
                     return;
                 }
@@ -7855,161 +7783,11 @@ impl eframe::App for FastExplorerApp {
         self.render_bg_context_menu(ctx);
         self.render_welcome_setup(ctx);
         self.render_update_modal(ctx);
-        self.render_tidy_modal(ctx);
         self.handle_drag_and_drop(ctx);
     }
 }
 
 impl FastExplorerApp {
-    fn render_tidy_modal(&mut self, ctx: &egui::Context) {
-        let Some((dir, plan, skipped)) = self.tidy_plan.clone() else {
-            return;
-        };
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.tidy_plan = None;
-            return;
-        }
-        let th = self.theme();
-        let folder_name = dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Folder");
-
-        egui::Area::new(egui::Id::new("tidy_modal_backdrop"))
-            .order(egui::Order::Middle)
-            .fixed_pos(egui::pos2(0.0, 0.0))
-            .show(ctx, |ui| {
-                let screen = ctx.screen_rect();
-                ui.painter().rect_filled(
-                    screen,
-                    Rounding::ZERO,
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 125),
-                );
-            });
-
-        let mut close_modal = false;
-        let mut execute_now = false;
-
-        egui::Window::new(format!("✨ Tidy {folder_name}"))
-            .order(egui::Order::Foreground)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(430.0, 360.0))
-            .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Pratinjau rencana perapian — belum ada file yang dipindahkan. Setelah dijalankan, Anda selalu bisa klik Undo Tidy.")
-                        .size(12.0)
-                        .color(th.text_secondary),
-                );
-                ui.add_space(10.0);
-
-                // Group plan items by FileKind
-                let mut grouped: HashMap<FileKind, (usize, u64)> = HashMap::new();
-                for item in &plan {
-                    let slot = grouped.entry(item.kind).or_insert((0, 0));
-                    slot.0 += 1;
-                    slot.1 = slot.1.saturating_add(item.size);
-                }
-                let mut rows: Vec<(FileKind, usize, u64)> = grouped
-                    .into_iter()
-                    .map(|(k, (c, s))| (k, c, s))
-                    .collect();
-                rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.1.cmp(&a.1)));
-
-                egui::ScrollArea::vertical()
-                    .max_height(195.0)
-                    .show(ui, |ui| {
-                        for (kind, count, bytes) in &rows {
-                            ui.horizontal(|ui| {
-                                let (dot_r, _) =
-                                    ui.allocate_exact_size(Vec2::new(12.0, 16.0), Sense::hover());
-                                ui.painter().circle_filled(
-                                    dot_r.center(),
-                                    4.5,
-                                    kind.accent(),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{}  {}/",
-                                        kind.glyph(),
-                                        kind.label()
-                                    ))
-                                    .size(13.0)
-                                    .strong()
-                                    .color(th.text_primary),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{count} file · {}",
-                                                format_size(*bytes)
-                                            ))
-                                            .size(12.0)
-                                            .color(th.text_secondary),
-                                        );
-                                    },
-                                );
-                            });
-                            ui.add_space(4.0);
-                        }
-                    });
-
-                if skipped > 0 {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "⏳ {skipped} file sedang diunduh — dibiarkan tetap di tempatnya."
-                        ))
-                        .size(11.5)
-                        .color(Color32::from_rgb(236, 150, 38)),
-                    );
-                }
-
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let confirm_btn = egui::Button::new(
-                        RichText::new(format!("Tidy Now ({} files)", plan.len()))
-                            .size(12.5)
-                            .strong()
-                            .color(Color32::WHITE),
-                    )
-                    .fill(Color32::from_rgb(122, 108, 246))
-                    .rounding(Rounding::same(8.0));
-                    if ui
-                        .add_enabled(!plan.is_empty(), confirm_btn)
-                        .clicked()
-                    {
-                        execute_now = true;
-                    }
-                    if ui.button("Cancel").clicked() {
-                        close_modal = true;
-                    }
-                });
-            });
-
-        if execute_now {
-            let moved = execute_tidy_plan(&plan);
-            let moved_count = moved.len();
-            if moved_count > 0 {
-                self.last_tidy_undo = Some((dir, moved));
-            }
-            self.tidy_plan = None;
-            self.active_kind_filter = None;
-            self.update_status = Some((
-                format!("✨ Tidy selesai: {moved_count} file dirapikan."),
-                Instant::now(),
-            ));
-            self.refresh();
-        } else if close_modal {
-            self.tidy_plan = None;
-        }
-    }
-
     fn render_update_modal(&mut self, ctx: &egui::Context) {
         if !self.show_update_modal {
             return;
