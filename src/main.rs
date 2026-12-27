@@ -3947,12 +3947,12 @@ impl FastExplorerApp {
         let mut show_custom_list: Option<(String, Vec<FileEntry>)> = None;
         let mut open_ws_idx: Option<usize> = None;
 
-        let (year, month, day, weekday, hour, min) = local_calendar_now();
-        let greeting = if hour < 11 {
+        let (year, month, day, weekday, hour, min, tz_label) = local_calendar_now();
+        let greeting = if (4..11).contains(&hour) {
             "Selamat Pagi"
-        } else if hour < 15 {
+        } else if (11..15).contains(&hour) {
             "Selamat Siang"
-        } else if hour < 18 {
+        } else if (15..18).contains(&hour) {
             "Selamat Sore"
         } else {
             "Selamat Malam"
@@ -4211,7 +4211,7 @@ impl FastExplorerApp {
                                 p.text(
                                     egui::pos2(r.left(), r.bottom() - 16.0),
                                     egui::Align2::LEFT_TOP,
-                                    format!("{hour:02}:{min:02} WITA"),
+                                    format!("{hour:02}:{min:02} {tz_label}"),
                                     egui::FontId::proportional(12.0),
                                     th.text_muted,
                                 );
@@ -8848,28 +8848,53 @@ fn save_folder_prefs(map: &HashMap<String, FolderPref>) {
     let _ = std::fs::write(cfg, out);
 }
 
-fn local_calendar_now() -> (i64, i64, i64, i64, i64, i64) {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let local_secs = now_secs + 8 * 3600; // UTC+8
-    let days = local_secs.div_euclid(86400);
-    let rem = local_secs.rem_euclid(86400);
-    let hour = rem / 3600;
-    let min = (rem % 3600) / 60;
-    let weekday = (days + 4).rem_euclid(7); // 1970-01-01 was Thursday (4)
-    let z = days + 719468;
-    let era = if z >= 0 { z } else { z - 146096 } / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d, weekday, hour, min)
+fn local_calendar_now() -> (i64, i64, i64, i64, i64, i64, String) {
+    #[repr(C)]
+    #[derive(Default)]
+    struct WinSystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    extern "system" {
+        fn GetLocalTime(st: *mut WinSystemTime);
+        fn GetSystemTime(st: *mut WinSystemTime);
+    }
+    let mut lt = WinSystemTime::default();
+    let mut ut = WinSystemTime::default();
+    unsafe {
+        GetLocalTime(&mut lt);
+        GetSystemTime(&mut ut);
+    }
+    // Compute exact timezone offset in hours from local vs UTC (handles day rollover cleanly)
+    let mut diff_min = (lt.hour as i32 * 60 + lt.minute as i32)
+        - (ut.hour as i32 * 60 + ut.minute as i32);
+    if diff_min > 14 * 60 {
+        diff_min -= 24 * 60;
+    } else if diff_min < -12 * 60 {
+        diff_min += 24 * 60;
+    }
+    let tz_label = match diff_min {
+        420 => "WIB".to_string(),
+        480 => "WITA".to_string(),
+        540 => "WIT".to_string(),
+        m if m % 60 == 0 => format!("UTC{:+}", m / 60),
+        m => format!("UTC{:+}:{:02}", m / 60, (m % 60).abs()),
+    };
+    (
+        lt.year as i64,
+        lt.month as i64,
+        lt.day as i64,
+        lt.day_of_week as i64,
+        lt.hour as i64,
+        lt.minute as i64,
+        tz_label,
+    )
 }
 
 fn paint_ring_gauge(
