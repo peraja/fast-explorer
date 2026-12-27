@@ -270,26 +270,37 @@ fn draw_frosted_folder_card(
     rect: egui::Rect,
     back_color: Color32,
     front_color: Color32,
-    top_left_label: &str,
     icon_kind: FolderIconKind,
-    bottom_left_label: &str,
-    show_info_badge: bool,
     hovered: bool,
 ) {
-    let tab_top = rect.top();
-    let body_top = rect.top() + 13.0;
-    let tab_w = rect.width() * 0.43;
+    // Subtle soft drop shadow underneath the folder
+    let shadow_r = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 4.0, rect.bottom() - 10.0),
+        egui::pos2(rect.right() - 4.0, rect.bottom() + 3.0),
+    );
+    p.rect_filled(
+        shadow_r,
+        Rounding::same(8.0),
+        Color32::from_rgba_unmultiplied(0, 0, 0, if hovered { 48 } else { 32 }),
+    );
 
-    // 1. Back folder tab with smooth sloped shoulder
+    let lift = if hovered { -2.0_f32 } else { 0.0 };
+    let r = rect.translate(Vec2::new(0.0, lift));
+
+    let tab_top = r.top();
+    let body_top = r.top() + 10.0;
+    let tab_w = r.width() * 0.38;
+
+    // 1. Classic macOS folder back panel + smooth top-left tab
     let tab_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), tab_top),
-        egui::pos2(rect.left() + tab_w, body_top + 10.0),
+        egui::pos2(r.left(), tab_top),
+        egui::pos2(r.left() + tab_w, body_top + 10.0),
     );
     p.rect_filled(
         tab_rect,
         Rounding {
-            nw: 10.0,
-            ne: 8.0,
+            nw: 8.0,
+            ne: 7.0,
             sw: 0.0,
             se: 0.0,
         },
@@ -297,171 +308,99 @@ fn draw_frosted_folder_card(
     );
     p.add(egui::Shape::convex_polygon(
         vec![
-            egui::pos2(rect.left() + tab_w - 4.0, tab_top + 1.5),
-            egui::pos2(rect.left() + tab_w + 15.0, body_top + 0.5),
-            egui::pos2(rect.left() + tab_w + 15.0, body_top + 10.0),
-            egui::pos2(rect.left() + tab_w - 4.0, body_top + 10.0),
+            egui::pos2(r.left() + tab_w - 4.0, tab_top + 1.5),
+            egui::pos2(r.left() + tab_w + 11.0, body_top + 0.5),
+            egui::pos2(r.left() + tab_w + 11.0, body_top + 10.0),
+            egui::pos2(r.left() + tab_w - 4.0, body_top + 10.0),
         ],
         back_color,
         Stroke::NONE,
     ));
 
-    // 2. Back body of the folder
     let back_body = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), body_top),
-        rect.max,
+        egui::pos2(r.left(), body_top),
+        r.max,
     );
     p.rect_filled(
         back_body,
         Rounding {
             nw: 4.0,
-            ne: 12.0,
-            sw: 14.0,
-            se: 14.0,
+            ne: 10.0,
+            sw: 11.0,
+            se: 11.0,
         },
         back_color,
     );
 
-    // 3. Fanned 3D white paper sheets peeking out of the folder
-    let lift = if hovered { -2.5_f32 } else { 0.0 };
-    // Sheet 1 (back-right tilt)
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(rect.left() + 26.0, body_top + 7.0 + lift),
-            egui::pos2(rect.right() - 10.0, body_top + 14.0 + lift),
-            egui::pos2(rect.right() - 14.0, body_top + 40.0),
-            egui::pos2(rect.left() + 22.0, body_top + 38.0),
-        ],
-        Color32::from_rgba_unmultiplied(228, 232, 240, 235),
-        Stroke::NONE,
-    ));
-    // Sheet 2 (middle)
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(rect.left() + 18.0, body_top + 5.0 + lift),
-            egui::pos2(rect.right() - 14.0, body_top + 11.0 + lift),
-            egui::pos2(rect.right() - 16.0, body_top + 40.0),
-            egui::pos2(rect.left() + 16.0, body_top + 40.0),
-        ],
-        Color32::from_rgba_unmultiplied(242, 245, 250, 245),
-        Stroke::NONE,
-    ));
-    // Sheet 3 (front crisp white)
-    p.add(egui::Shape::convex_polygon(
-        vec![
-            egui::pos2(rect.left() + 12.0, body_top + 10.0 + lift),
-            egui::pos2(rect.right() - 16.0, body_top + 15.0 + lift),
-            egui::pos2(rect.right() - 16.0, body_top + 42.0),
-            egui::pos2(rect.left() + 12.0, body_top + 42.0),
-        ],
-        Color32::WHITE,
-        Stroke::NONE,
-    ));
-
-    // 4. Frosted Glass Front Pocket with smooth vertical sheen gradient
-    let pocket_top = rect.top() + if hovered { 39.0 } else { 42.0 };
-    let pocket = egui::Rect::from_min_max(
-        egui::pos2(rect.left(), pocket_top),
-        rect.max,
+    // 2. Clean straight white paper peek at the crease (classic macOS Finder detail)
+    let paper_peek = egui::Rect::from_min_max(
+        egui::pos2(r.left() + 6.0, body_top + 4.0),
+        egui::pos2(r.right() - 6.0, body_top + 16.0),
     );
-    let pocket_r = 13.0_f32;
-    let top_tint = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.46 } else { 0.38 }, 224);
-    let mid_tint = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.14 } else { 0.08 }, 236);
-    let bot_tint = lerp_rgb(front_color, back_color, 0.38, 246);
+    p.rect_filled(
+        paper_peek,
+        Rounding::same(4.0),
+        Color32::from_rgba_unmultiplied(248, 250, 255, 240),
+    );
 
-    // Base rounded pocket fill (bottom color)
-    p.rect_filled(pocket, Rounding::same(pocket_r), bot_tint);
+    // 3. Smooth macOS front flap with soft vertical gradient
+    let flap_top = body_top + 7.5;
+    let flap = egui::Rect::from_min_max(
+        egui::pos2(r.left(), flap_top),
+        r.max,
+    );
+    let flap_r = 10.5_f32;
+    let top_col = lerp_rgb(front_color, Color32::WHITE, if hovered { 0.24 } else { 0.16 }, 255);
+    let bot_col = lerp_rgb(front_color, back_color, 0.35, 255);
 
-    // Smooth vertical gradient bands clipped cleanly inside pocket
-    let steps = 14usize;
-    let band_h = pocket.height() / steps as f32;
+    p.rect_filled(flap, Rounding::same(flap_r), bot_col);
+
+    let steps = 12usize;
+    let band_h = flap.height() / steps as f32;
     for i in 0..steps {
         let t = (i as f32 + 0.5) / steps as f32;
-        let col = if t < 0.5 {
-            lerp_rgb(top_tint, mid_tint, t * 2.0, 226 + (t * 20.0) as u8)
-        } else {
-            lerp_rgb(mid_tint, bot_tint, (t - 0.5) * 2.0, 236 + ((t - 0.5) * 20.0) as u8)
-        };
-        let y0 = pocket.top() + i as f32 * band_h;
-        let y1 = (y0 + band_h + 0.8).min(pocket.bottom());
-        // Inset slightly at the very top/bottom rows so rounded corners stay crisp
-        let inset = if i == 0 {
-            6.0
-        } else if i == 1 {
-            2.5
-        } else if i == steps - 1 {
-            6.0
-        } else if i == steps - 2 {
-            2.5
+        let col = lerp_rgb(top_col, bot_col, t, 255);
+        let y0 = flap.top() + i as f32 * band_h;
+        let y1 = (y0 + band_h + 0.7).min(flap.bottom());
+        let inset = if i == 0 || i == steps - 1 {
+            5.0
+        } else if i == 1 || i == steps - 2 {
+            2.0
         } else {
             0.0
         };
         let band = egui::Rect::from_min_max(
-            egui::pos2(pocket.left() + inset, y0),
-            egui::pos2(pocket.right() - inset, y1),
+            egui::pos2(flap.left() + inset, y0),
+            egui::pos2(flap.right() - inset, y1),
         );
         let r_band = if i == 0 {
-            Rounding { nw: pocket_r, ne: pocket_r, sw: 0.0, se: 0.0 }
+            Rounding { nw: flap_r, ne: flap_r, sw: 0.0, se: 0.0 }
         } else if i == steps - 1 {
-            Rounding { nw: 0.0, ne: 0.0, sw: pocket_r, se: pocket_r }
+            Rounding { nw: 0.0, ne: 0.0, sw: flap_r, se: flap_r }
         } else {
             Rounding::ZERO
         };
         p.rect_filled(band, r_band, col);
     }
 
-    // Crisp luminous glass rim around the pocket
-    p.rect_stroke(
-        pocket,
-        Rounding::same(pocket_r),
-        Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 115)),
-    );
-    // Subtle top specular highlight edge
+    // Subtle top bevel gleam + crisp thin border
     p.line_segment(
         [
-            egui::pos2(pocket.left() + pocket_r, pocket.top() + 1.0),
-            egui::pos2(pocket.right() - pocket_r, pocket.top() + 1.0),
+            egui::pos2(flap.left() + flap_r, flap.top() + 1.0),
+            egui::pos2(flap.right() - flap_r, flap.top() + 1.0),
         ],
-        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 165)),
+        Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 130)),
+    );
+    p.rect_stroke(
+        flap,
+        Rounding::same(flap_r),
+        Stroke::new(0.8_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 45)),
     );
 
-    // 5. Top-left count/label
-    p.text(
-        egui::pos2(pocket.left() + 11.0, pocket.top() + 14.0),
-        egui::Align2::LEFT_CENTER,
-        top_left_label,
-        egui::FontId::proportional(11.0),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 240),
-    );
-
-    // Optional top-right (i) badge for real folders
-    if show_info_badge {
-        let ic = egui::pos2(pocket.right() - 14.0, pocket.top() + 14.0);
-        p.circle_stroke(
-            ic,
-            6.5,
-            Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 175)),
-        );
-        p.text(
-            ic,
-            egui::Align2::CENTER_CENTER,
-            "i",
-            egui::FontId::proportional(9.5),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 220),
-        );
+    // 4. Clean embossed white vector glyph in the center (macOS special folder style)
+    if icon_kind != FolderIconKind::Folder {
+        draw_folder_vector_icon(p, egui::pos2(flap.center().x, flap.center().y + 1.0), icon_kind);
     }
-
-    // 6. Center crisp white vector icon
-    draw_folder_vector_icon(p, egui::pos2(pocket.center().x, pocket.center().y + 2.0), icon_kind);
-
-    // 7. Bottom-left size
-    p.text(
-        egui::pos2(pocket.left() + 11.0, pocket.bottom() - 12.0),
-        egui::Align2::LEFT_CENTER,
-        bottom_left_label,
-        egui::FontId::proportional(10.5),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 232),
-    );
 }
 
 #[derive(Clone, Default)]
@@ -3917,9 +3856,9 @@ impl FastExplorerApp {
                     ui.add_space(6.0);
                     let avail_w = ui.available_width().max(260.0);
                     let gap = 18.0_f32;
-                    let card_w = 142.0_f32;
-                    let card_h = 118.0_f32;
-                    let tile_h = card_h + 28.0;
+                    let card_w = 114.0_f32;
+                    let card_h = 90.0_f32;
+                    let tile_h = card_h + 40.0;
                     let cols = ((avail_w + gap) / (card_w + gap)).floor().max(1.0) as usize;
 
                     if !folders.is_empty() {
@@ -3965,23 +3904,34 @@ impl FastExplorerApp {
                                     .unwrap_or_else(|| "Folder".to_string());
                                 let (f_back, f_front, f_icon) =
                                     folder_style_for_name(&folder.name);
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        tile_rect.expand(4.0),
+                                        Rounding::same(10.0),
+                                        th.row_hover,
+                                    );
+                                }
                                 draw_frosted_folder_card(
                                     ui.painter(),
                                     folder_rect,
                                     f_back,
                                     f_front,
-                                    "Folder",
                                     f_icon,
-                                    &size_str,
-                                    true,
                                     resp.hovered(),
                                 );
                                 ui.painter().text(
                                     egui::pos2(tile_rect.center().x, folder_rect.bottom() + 13.0),
                                     egui::Align2::CENTER_CENTER,
-                                    truncate_chars(&folder.name, 18),
+                                    truncate_chars(&folder.name, 16),
                                     egui::FontId::proportional(12.5),
                                     th.text_primary,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(tile_rect.center().x, folder_rect.bottom() + 28.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    &size_str,
+                                    egui::FontId::proportional(10.5),
+                                    th.text_secondary,
                                 );
                                 if resp.clicked() {
                                     nav_dir = Some(folder.path.clone());
@@ -4041,20 +3991,25 @@ impl FastExplorerApp {
                                     Sense::click(),
                                 );
                                 let (back_c, front_c) = ks.kind.colors();
-                                let count_label = format!(
-                                    "{} file{}",
+                                let sub_label = format!(
+                                    "{} file{} · {}",
                                     ks.count,
-                                    if ks.count == 1 { "" } else { "s" }
+                                    if ks.count == 1 { "" } else { "s" },
+                                    format_size(ks.bytes)
                                 );
+                                if resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        tile_rect.expand(4.0),
+                                        Rounding::same(10.0),
+                                        th.row_hover,
+                                    );
+                                }
                                 draw_frosted_folder_card(
                                     ui.painter(),
                                     folder_rect,
                                     back_c,
                                     front_c,
-                                    &count_label,
                                     FolderIconKind::from(ks.kind),
-                                    &format_size(ks.bytes),
-                                    false,
                                     resp.hovered(),
                                 );
                                 ui.painter().text(
@@ -4063,6 +4018,13 @@ impl FastExplorerApp {
                                     ks.kind.label(),
                                     egui::FontId::proportional(12.5),
                                     th.text_primary,
+                                );
+                                ui.painter().text(
+                                    egui::pos2(tile_rect.center().x, folder_rect.bottom() + 28.0),
+                                    egui::Align2::CENTER_CENTER,
+                                    &sub_label,
+                                    egui::FontId::proportional(10.5),
+                                    th.text_secondary,
                                 );
                                 if resp.clicked() {
                                     set_kind_filter = Some(Some(ks.kind));
