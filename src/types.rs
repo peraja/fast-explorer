@@ -34,7 +34,6 @@ pub(crate) enum UpdateEvent {
     DrivesUpdated(Vec<SidebarPlace>),
     HomeDataLoaded(HomeDashboardData),
     FileOpDone {
-        op_name: String,
         ok: bool,
         clear_cut_paths: Vec<PathBuf>,
         deleted_paths: Vec<PathBuf>,

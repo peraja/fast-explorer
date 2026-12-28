@@ -2,6 +2,10 @@
 name = "fast-explorer"
 version = "0.1.5"
 edition = "2021"
+description = "Lightweight, GPU-accelerated Windows file explorer written in Rust"
+license = "MIT"
+repository = "https://github.com/peraja/fast-explorer"
+readme = "README.md"
 
 [dependencies]
 eframe = { version = "0.29", default-features = false, features = ["default_fonts", "glow"] }

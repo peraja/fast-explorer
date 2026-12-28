@@ -168,7 +168,7 @@ impl FastExplorerApp {
                         self.open_new_tab(self.current_path.clone());
                     }
 
-                    // Draggable titlebar spacer + macOS-style window controls on the right
+                    // Draggable titlebar spacer + window controls on the right
                     let drag_w = (ui.available_width() - 68.0).max(16.0);
                     let (_drag_rect, drag_resp) =
                         ui.allocate_exact_size(Vec2::new(drag_w, 22.0), Sense::click_and_drag());

@@ -583,7 +583,7 @@ impl FastExplorerApp {
         let fixed_w = self.col_modified_w + self.col_type_w + self.col_size_w + divider_w * 3.0;
         let name_w = (avail_w - fixed_w).max(min_name_w);
 
-        // Resizable column headers (Finder List view style)
+        // Resizable column headers (List view style)
         egui::Frame::none()
             .fill(th.header_fill)
             .inner_margin(egui::Margin::symmetric(0.0, 3.0))

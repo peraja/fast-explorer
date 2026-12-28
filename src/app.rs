@@ -18,7 +18,7 @@ use crate::fs_worker::{
 use crate::indexer::{spawn_indexer_and_search, IndexStats, SearchReq, SearchResp};
 use crate::persistence::{
     load_custom_pins, load_folder_prefs, load_workspaces, save_app_settings, save_folder_prefs,
-    save_session, save_workspaces,
+    save_session,
 };
 use crate::shell_win::{
     apply_window_backdrop, check_for_github_update, find_notepad_pp, get_clipboard_files,
@@ -39,7 +39,7 @@ use crate::types::{
     APP_VERSION,
 };
 use crate::ui_home::collect_home_dashboard_data;
-use crate::ui_widgets::{group_key_for_entry, is_text_editable};
+use crate::ui_widgets::group_key_for_entry;
 
 pub(crate) struct FastExplorerApp {
     pub(crate) current_path: PathBuf,
@@ -81,7 +81,6 @@ pub(crate) struct FastExplorerApp {
     pub(crate) compare_maps: [HashMap<String, CompareDiff>; 2],
     pub(crate) compare_diff_count: usize,
     pub(crate) workspaces: Vec<WorkspacePreset>,
-    pub(crate) workspace_name_buf: String,
     pub(crate) has_cli_target: bool,
     pub(crate) active_file_ops: usize,
     pub(crate) active_op_label: String,
@@ -312,7 +311,6 @@ impl FastExplorerApp {
             compare_maps: [HashMap::new(), HashMap::new()],
             compare_diff_count: 0,
             workspaces,
-            workspace_name_buf: String::new(),
             has_cli_target,
             active_file_ops: 0,
             active_op_label: String::new(),
@@ -420,7 +418,7 @@ impl FastExplorerApp {
             last_tidy_undo: None,
         };
 
-        // Load embedded macOS-style folder & drive icons (zero external dependencies)
+        // Load embedded folder & drive icons (zero external dependencies)
         let embedded_icons: [(&str, &[u8]); 9] = [
             ("mac:folder", include_bytes!("../assets/mac_folder.rgba")),
             ("mac:home", include_bytes!("../assets/mac_home.rgba")),
@@ -550,23 +548,6 @@ impl FastExplorerApp {
         }
     }
 
-    pub(crate) fn save_workspace_preset(&mut self, name: String) {
-        let trimmed = name.trim().to_string();
-        if trimmed.is_empty() {
-            return;
-        }
-        let sess = self.current_session_snapshot();
-        self.workspaces.retain(|w| !w.name.eq_ignore_ascii_case(&trimmed));
-        self.workspaces.push(WorkspacePreset {
-            name: trimmed,
-            tabs: sess.tabs,
-            active_tab: sess.active_tab,
-            split_enabled: sess.split_enabled,
-            split_path: sess.split_path,
-        });
-        save_workspaces(&self.workspaces);
-    }
-
     pub(crate) fn recompute_compare_maps(&mut self) {
         self.compare_maps = [HashMap::new(), HashMap::new()];
         self.compare_diff_count = 0;
@@ -644,7 +625,7 @@ impl FastExplorerApp {
 
     pub(crate) fn apply_fluent_dark_theme(ctx: &egui::Context) {
         let mut visuals = egui::Visuals::dark();
-        // macOS Finder Dark Mode signature gray palette
+        // Dark Mode signature gray palette
         visuals.panel_fill = Color32::from_rgb(30, 30, 32);       // #1E1E20 main content
         visuals.window_fill = Color32::from_rgb(40, 40, 42);      // #28282A toolbar/menus
         visuals.extreme_bg_color = Color32::from_rgb(24, 24, 26); // #18181A inputs
@@ -653,7 +634,7 @@ impl FastExplorerApp {
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(52, 52, 54);
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(66, 66, 70);
         visuals.widgets.active.bg_fill = Color32::from_rgb(80, 80, 84);
-        visuals.selection.bg_fill = Color32::from_rgb(10, 132, 255); // macOS Finder accent blue
+        visuals.selection.bg_fill = Color32::from_rgb(10, 132, 255); // accent blue
         visuals.widgets.inactive.rounding = Rounding::same(6.0);
         visuals.widgets.hovered.rounding = Rounding::same(6.0);
         visuals.widgets.active.rounding = Rounding::same(6.0);
@@ -1072,7 +1053,6 @@ impl FastExplorerApp {
         std::thread::spawn(move || {
             let ok = transfer_items_with_shell(&srcs, &dst_dir, is_copy);
             let _ = tx.send(UpdateEvent::FileOpDone {
-                op_name,
                 ok,
                 clear_cut_paths,
                 deleted_paths: Vec::new(),
@@ -1369,7 +1349,6 @@ impl FastExplorerApp {
                     self.home_data = data;
                 }
                 UpdateEvent::FileOpDone {
-                    op_name: _,
                     ok,
                     clear_cut_paths,
                     deleted_paths,
@@ -1837,25 +1816,6 @@ impl FastExplorerApp {
         }
     }
 
-    pub(crate) fn get_or_load_text_preview(&mut self, path: &Path) -> Option<String> {
-        if !is_text_editable(path) {
-            return None;
-        }
-        if let Some(cached) = self.text_preview_cache.get(path) {
-            return Some(cached.clone());
-        }
-        if let Ok(bytes) = std::fs::read(path) {
-            let slice = &bytes[..bytes.len().min(16 * 1024)];
-            let mut text = String::from_utf8_lossy(slice).into_owned();
-            if bytes.len() > 16 * 1024 {
-                text.push_str("\n\n... (truncated at 16 KB)");
-            }
-            self.text_preview_cache.insert(path.to_path_buf(), text.clone());
-            return Some(text);
-        }
-        None
-    }
-
     pub(crate) fn ensure_text_edit_loaded(&mut self, path: &Path) {
         if self.ql_edit_path.as_ref() != Some(&path.to_path_buf()) {
             let txt = std::fs::read(path)
@@ -1983,28 +1943,6 @@ impl FastExplorerApp {
                 move_many_to_recycle_bin(&targets)
             };
             let _ = tx.send(UpdateEvent::FileOpDone {
-                op_name,
-                ok,
-                clear_cut_paths: Vec::new(),
-                deleted_paths: if ok { targets } else { Vec::new() },
-            });
-            ctx_c.request_repaint();
-        });
-    }
-
-    pub(crate) fn move_paths_to_trash_async(&mut self, ctx: &egui::Context, targets: Vec<PathBuf>) {
-        if targets.is_empty() {
-            return;
-        }
-        let op_name = format!("Memindahkan {} item ke Recycle Bin...", targets.len());
-        self.active_file_ops += 1;
-        self.active_op_label = op_name.clone();
-        let tx = self.update_tx.clone();
-        let ctx_c = ctx.clone();
-        std::thread::spawn(move || {
-            let ok = move_many_to_recycle_bin(&targets);
-            let _ = tx.send(UpdateEvent::FileOpDone {
-                op_name,
                 ok,
                 clear_cut_paths: Vec::new(),
                 deleted_paths: if ok { targets } else { Vec::new() },

@@ -6,7 +6,7 @@
 
   <p>
     <a href="https://github.com/peraja/fast-explorer/releases/latest/download/fast-explorer.exe">
-      <img src="https://img.shields.io/badge/Download_Portable_(.exe)-v0.1.4_%E2%80%A2_~6_MB-007AFF?style=for-the-badge&logo=windows&logoColor=white" alt="Download fast-explorer.exe" />
+      <img src="https://img.shields.io/badge/Download_Portable_(.exe)-v0.1.5_%E2%80%A2_~6_MB-007AFF?style=for-the-badge&logo=windows&logoColor=white" alt="Download fast-explorer.exe" />
     </a>
     &nbsp;
     <a href="https://github.com/peraja/fast-explorer/releases/latest">
@@ -17,7 +17,8 @@
   <p>
     <img src="https://img.shields.io/badge/OS-Windows_10_%2F_11_(x64)-0078D6?style=flat-square" alt="Windows 10/11" />
     <img src="https://img.shields.io/badge/Built_with-Rust-CE422B?style=flat-square&logo=rust&logoColor=white" alt="Rust" />
-    <img src="https://img.shields.io/badge/Install-Portable_(Tanpa_Rust)-2EA043?style=flat-square" alt="Portable" />
+    <img src="https://img.shields.io/badge/License-MIT-2EA043?style=flat-square" alt="MIT License" />
+    <img src="https://img.shields.io/badge/Install-Portable_(Tanpa_Rust)-5865F2?style=flat-square" alt="Portable" />
   </p>
 
   <p>
@@ -55,13 +56,14 @@
 
 | Fitur | Keterangan |
 | :--- | :--- |
-| **Liquid Glass (Mode Terang & Malam)** | Efek blur frosted berbasis wallpaper desktop tanpa menembus teks jendela di belakangnya. Jendela membulat modern dengan tombol kontrol di kanan atas, serta otomatis mengingat mode Gelap/Terang dan posisi Maximize. |
-| **Tabs, Split View & Workspace** | Buka banyak tab (`Ctrl+T` / `Ctrl+W`), aktifkan **Split View** (`Ctrl+\`) untuk 2 folder berdampingan + **⚖ Compare** (tandai file `+ Baru`, `↑ Baru`, `≠ Beda`), serta simpan & pulihkan sesi tab atau **Workspace** preset dalam 1 klik. |
-| **Pencarian Instan (`Ctrl+F`)** | Indeks background multithread di RAM yang super cepat untuk ratusan ribu hingga jutaan file. Mendukung pencarian multi-kata di folder aktif + subfolder (`Sub`) atau seluruh drive (`All`). |
-| **Quick Look Preview (`Space`) & Panel Preview** | Tekan `Space` untuk preview instan tanpa aplikasi tambahan: gambar, **scroll PDF multi-halaman**, dan **edit file `.txt` / kode langsung** (`Ctrl+S`), pindah item dengan tombol panah, dan hapus cepat. |
-| **Super Ringan (~6 MB) + Auto-Refresh** | Satu file portable berbasis **Rust** tanpa dependency. Folder otomatis ter-refresh ketika file diubah dari aplikasi luar (Word, editor, dll.) tanpa perlu menekan `F5`. |
-| **Opsi 1-Klik Ganti `Win + E` (Ramah User Awam)** | Tersedia popup setup pertama kali & toggle di menu **`View → Buka dengan Win + E`**. Tanpa hak Administrator, tetap aman walau file portable di `Downloads` dipindah/dihapus, dan bisa di-uninstall 1 klik lewat **Windows Settings → Apps**. |
-| **Sidebar Modern & Integrasi Windows Lengkap** | Ikon outline minimalis, batang kapasitas drive, 4 mode tampilan (`Details`, `Tiles`, `Icons`, `Thumbnails`) + *pinch touchpad*, *drag & drop* native ke aplikasi lain (`Alt+Tab`), `Shift+Delete` permanen, pin **Quick Access**, serta ingat sort & view per folder. |
+| **Home Dashboard Modern** | Ucapan otomatis sesuai waktu lokal Windows (`WIB/WITA/WIT/UTC`), pencarian cepat, filter *Added this week* / *Large files* / *PDFs*, widget tanggal, *Downloads Inbox*, *Disk Space*, *Quick Access*, dan *Recent files*. |
+| **Mode `By Kind` Glassmorphism & `Tidy Downloads`** | Kelompokkan file secara virtual ke dalam kartu folder **Glassmorphism** multi-warna dengan blur Gaussian asli tanpa memindahkan file di disk. Di folder **Downloads**, tersedia **`✨ Tidy Downloads...`** (dengan pratinjau & **`↺ Undo Tidy`**). |
+| **Liquid Glass & Sidebar Rounded Card** | Mode Terang & Gelap frosted berbasis wallpaper desktop, sidebar berbentuk *floating rounded card*, dan otomatis mengingat tema serta posisi Maximize. |
+| **Tabs & Split View (`Ctrl+\`)** | Buka banyak tab (`Ctrl+T` / `Ctrl+W`) dan aktifkan **Split View** untuk 2 folder berdampingan + **⚖ Compare** (tandai file `+ Baru`, `↑ Baru`, `≠ Beda`). |
+| **Panel Preview & Rincian Drive Menyeluruh** | Memindai keseluruhan isi folder/drive secara rekursif di latar belakang untuk rincian kapasitas per kategori, dan otomatis beralih ke pratinjau **File** saat file diklik. |
+| **Quick Look (`Space`) & Rasio Gambar Alami** | Tekan `Space` untuk preview gambar, **scroll PDF multi-halaman**, dan **edit file `.txt` / kode langsung** (`Ctrl+S`). Thumbnail gambar tampil sesuai rasio asli (portrait/landscape) seperti Windows Explorer. |
+| **Pencarian Instan (`Ctrl+F`)** | Indeks background multithread di RAM yang super cepat untuk ratusan ribu file, mendukung cakupan folder aktif (`Sub`) atau seluruh drive (`All`). |
+| **Integrasi Windows Lengkap (`Win + E` & Browser)** | Satu file portable (~6 MB) tanpa hak Admin, mendukung *"Show in folder"* dari Chrome/Edge, auto-refresh file, *drag & drop* native lintas aplikasi (`Alt+Tab`), `Shift+Delete`, dan uninstall 1 klik via **Windows Settings → Apps**. |
 
 ---
 

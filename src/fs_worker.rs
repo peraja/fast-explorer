@@ -51,6 +51,7 @@ pub struct LoadDirReq {
 
 pub struct LoadDirResp {
     pub seq: u64,
+    #[allow(dead_code)]
     pub path: PathBuf,
     pub entries: Vec<FileEntry>,
     pub error: Option<String>,

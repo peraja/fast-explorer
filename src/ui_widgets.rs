@@ -85,8 +85,7 @@ pub(crate) fn folder_style_for_name(name: &str) -> (Color32, Color32, FolderIcon
         (Color32::from_rgb(236, 94, 112), Color32::from_rgb(246, 118, 134), FolderIconKind::Pdf)
     } else if lower.contains("doc")
         || lower.contains("surat")
-        || lower.contains("kantor")
-        || lower.contains("kerja")
+        || lower.contains("office")
         || lower.contains("work")
         || lower.contains("note")
         || lower.contains("catatan")
@@ -117,7 +116,6 @@ pub(crate) fn folder_style_for_name(name: &str) -> (Color32, Color32, FolderIcon
     } else if lower.contains("code")
         || lower.contains("dev")
         || lower.contains("project")
-        || lower.contains("mastah")
         || lower.contains("repo")
     {
         (Color32::from_rgb(52, 194, 134), Color32::from_rgb(78, 214, 156), FolderIconKind::Code)

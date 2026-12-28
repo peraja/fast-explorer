@@ -119,45 +119,6 @@ pub(crate) fn save_session(sess: &SavedSession) {
     let _ = std::fs::write(path, out);
 }
 
-pub(crate) fn load_saved_session() -> Option<SavedSession> {
-    let path = session_file_path()?;
-    let content = std::fs::read_to_string(path).ok()?;
-    let mut active_tab = 0usize;
-    let mut split_enabled = false;
-    let mut split_path = None;
-    let mut tabs = Vec::new();
-    for line in content.lines() {
-        if let Some((k, v)) = line.split_once('=') {
-            let val = v.trim();
-            match k.trim() {
-                "active" => active_tab = val.parse().unwrap_or(0),
-                "split" => split_enabled = val == "true",
-                "split_path" => {
-                    if !val.is_empty() {
-                        split_path = Some(PathBuf::from(val));
-                    }
-                }
-                "tab" => {
-                    if !val.is_empty() {
-                        tabs.push(PathBuf::from(val));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    if tabs.is_empty() {
-        return None;
-    }
-    let active_tab = active_tab.min(tabs.len() - 1);
-    Some(SavedSession {
-        tabs,
-        active_tab,
-        split_enabled,
-        split_path,
-    })
-}
-
 pub(crate) fn workspaces_file_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA")
         .map(|d| PathBuf::from(d).join("FastExplorer").join("workspaces.txt"))
@@ -203,34 +164,6 @@ pub(crate) fn load_workspaces() -> Vec<WorkspacePreset> {
         }
     }
     out
-}
-
-pub(crate) fn save_workspaces(list: &[WorkspacePreset]) {
-    let Some(path) = workspaces_file_path() else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut out = String::new();
-    for w in list {
-        let clean_name = w.name.replace(['\t', '\n', '\r'], " ");
-        let sp = w
-            .split_path
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "{}\t{}\t{}\t{}",
-            clean_name, w.active_tab, w.split_enabled, sp
-        ));
-        for t in &w.tabs {
-            out.push('\t');
-            out.push_str(&t.display().to_string());
-        }
-        out.push('\n');
-    }
-    let _ = std::fs::write(path, out);
 }
 
 pub(crate) fn folder_prefs_path() -> Option<PathBuf> {

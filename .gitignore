@@ -1,3 +1,12 @@
 /target/
 *.rs.bk
 *.pdb
+*.exe
+*.log
+*.mp4
+.env
+.env.*
+assets/poster_*
+assets/flyer_mobile_*
+assets/flyer_update_*
+assets/banner_ig_*

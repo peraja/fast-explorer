@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use eframe::egui::Color32;
 
-use crate::fs_worker::{format_size, FileEntry};
+use crate::fs_worker::FileEntry;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum FileKind {
@@ -114,13 +114,6 @@ pub struct KindSummary {
     pub bytes: u64,
 }
 
-#[derive(Clone)]
-pub struct TidySuggestion {
-    pub title: String,
-    pub subtitle: String,
-    pub paths: Vec<PathBuf>,
-}
-
 #[derive(Clone, Default)]
 pub struct DeepFolderInsights {
     pub total_folders: usize,
@@ -227,42 +220,14 @@ pub struct FolderInsights {
     pub total_bytes: u64,
     pub active_downloads: usize,
     pub kinds: Vec<KindSummary>,
-    pub suggestions: Vec<TidySuggestion>,
-}
-
-fn is_likely_duplicate_name(stem: &str) -> bool {
-    let lower = stem.to_ascii_lowercase();
-    if lower.ends_with(" - copy") || lower.ends_with("_copy") {
-        return true;
-    }
-    if let Some(open) = stem.rfind(" (") {
-        if stem.ends_with(')') && open + 2 < stem.len() - 1 {
-            let inside = &stem[open + 2..stem.len() - 1];
-            if !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit()) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 pub fn analyze_folder(entries: &[FileEntry]) -> FolderInsights {
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let old_cutoff = now_secs - 90 * 86_400;
-
     let mut folder_count = 0usize;
     let mut loose_file_count = 0usize;
     let mut total_bytes = 0u64;
     let mut active_downloads = 0usize;
     let mut by_kind: HashMap<FileKind, (usize, u64)> = HashMap::new();
-
-    let mut installers: Vec<&FileEntry> = Vec::new();
-    let mut duplicates: Vec<&FileEntry> = Vec::new();
-    let mut untouched_90d: Vec<&FileEntry> = Vec::new();
-    let mut seen_size_ext: HashMap<(u64, String), usize> = HashMap::new();
 
     for e in entries {
         if e.is_dir {
@@ -281,91 +246,6 @@ pub fn analyze_folder(entries: &[FileEntry]) -> FolderInsights {
         let slot = by_kind.entry(kind).or_insert((0, 0));
         slot.0 += 1;
         slot.1 = slot.1.saturating_add(e.size);
-
-        if kind == FileKind::Installers {
-            installers.push(e);
-        }
-
-        let stem = e
-            .path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        let ext = e
-            .path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-        let dup_by_name = is_likely_duplicate_name(stem);
-        let dup_by_size = if e.size >= 32 * 1024 {
-            let c = seen_size_ext.entry((e.size, ext)).or_insert(0);
-            *c += 1;
-            *c > 1
-        } else {
-            false
-        };
-        if dup_by_name || dup_by_size {
-            duplicates.push(e);
-        }
-
-        if e.modified_secs > 0 && e.modified_secs < old_cutoff {
-            untouched_90d.push(e);
-        }
-    }
-
-    let mut kinds: Vec<KindSummary> = by_kind
-        .into_iter()
-        .map(|(kind, (count, bytes))| KindSummary { kind, count, bytes })
-        .collect();
-    kinds.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| b.count.cmp(&a.count)));
-
-    let mut suggestions = Vec::new();
-    if !installers.is_empty() {
-        let sz: u64 = installers.iter().map(|e| e.size).sum();
-        let sample = installers
-            .iter()
-            .max_by_key(|e| e.size)
-            .map(|e| e.name.as_str())
-            .unwrap_or("");
-        let title = format!(
-            "{} installer{} · {}",
-            installers.len(),
-            if installers.len() > 1 { "s" } else { "" },
-            format_size(sz)
-        );
-        let subtitle = if installers.len() == 1 {
-            format!("{sample} — installer bisa dihapus jika sudah terpasang.")
-        } else {
-            format!("Termasuk {sample} dan lainnya.")
-        };
-        suggestions.push(TidySuggestion {
-            title,
-            subtitle,
-            paths: installers.iter().map(|e| e.path.clone()).collect(),
-        });
-    }
-    if !duplicates.is_empty() {
-        let sz: u64 = duplicates.iter().map(|e| e.size).sum();
-        let sample = duplicates[0].name.as_str();
-        suggestions.push(TidySuggestion {
-            title: format!(
-                "{} likely duplicate{} · {}",
-                duplicates.len(),
-                if duplicates.len() > 1 { "s" } else { "" },
-                format_size(sz)
-            ),
-            subtitle: format!("Misalnya {sample}"),
-            paths: duplicates.iter().map(|e| e.path.clone()).collect(),
-        });
-    }
-    if !untouched_90d.is_empty() {
-        let sz: u64 = untouched_90d.iter().map(|e| e.size).sum();
-        suggestions.push(TidySuggestion {
-            title: format!("{} file > 90 hari · {}", untouched_90d.len(), format_size(sz)),
-            subtitle: "File belum tersentuh lebih dari 90 hari.".to_string(),
-            paths: untouched_90d.iter().map(|e| e.path.clone()).collect(),
-        });
     }
 
     FolderInsights {
@@ -373,8 +253,7 @@ pub fn analyze_folder(entries: &[FileEntry]) -> FolderInsights {
         loose_file_count,
         total_bytes,
         active_downloads,
-        kinds,
-        suggestions,
+        kinds: build_kind_summaries(&by_kind),
     }
 }
 
