@@ -37,6 +37,8 @@ pub(crate) enum UpdateEvent {
         ok: bool,
         clear_cut_paths: Vec<PathBuf>,
         deleted_paths: Vec<PathBuf>,
+        pasted_dst: Option<PathBuf>,
+        pasted_paths: Vec<PathBuf>,
     },
     DeepInsightsUpdate {
         seq: u64,

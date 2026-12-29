@@ -185,12 +185,53 @@ impl FastExplorerApp {
         id
     }
 
+    pub(crate) fn render_inline_rename_box(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        height: f32,
+        is_dir: bool,
+    ) {
+        let edit_out = egui::TextEdit::singleline(&mut self.rename_buf)
+            .desired_width(width.max(48.0))
+            .show(ui);
+        let edit = edit_out.response;
+        let _ = height;
+        let mut just_focused = false;
+        if self.focus_rename {
+            edit.request_focus();
+            let char_len = self.rename_buf.chars().count();
+            let sel_end = if is_dir {
+                char_len
+            } else {
+                match self.rename_buf.rfind('.') {
+                    Some(dot_byte) if dot_byte > 0 => self.rename_buf[..dot_byte].chars().count(),
+                    _ => char_len,
+                }
+            };
+            let mut state = edit_out.state;
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(sel_end),
+            )));
+            state.store(ui.ctx(), edit.id);
+            self.focus_rename = false;
+            just_focused = true;
+        }
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            self.renaming_path = None;
+        } else if !just_focused && edit.lost_focus() {
+            self.commit_rename();
+        }
+    }
+
     pub(crate) fn render_by_kind_view(&mut self, ui: &mut egui::Ui) {
         let th = self.theme();
         let mut nav_dir: Option<PathBuf> = None;
         let mut open_file_path: Option<PathBuf> = None;
         let mut select_file_path: Option<PathBuf> = None;
         let mut set_kind_filter: Option<Option<FileKind>> = None;
+        let mut context_action: Option<ContextAction> = None;
 
         if let Some(active_kind) = self.active_kind_filter {
             let matching: Vec<FileEntry> = self
@@ -261,7 +302,9 @@ impl FastExplorerApp {
                         );
                     } else {
                         for e in &matching {
-                            let is_sel = self.selected_path.as_ref() == Some(&e.path);
+                            let is_sel = self.selected_paths.contains(&e.path)
+                                || self.selected_path.as_ref() == Some(&e.path);
+                            let is_renaming = self.renaming_path.as_ref() == Some(&e.path);
                             let row_w = ui.available_width().max(240.0);
                             let (rect, resp) = ui.allocate_exact_size(
                                 Vec2::new(row_w, 30.0),
@@ -275,14 +318,28 @@ impl FastExplorerApp {
                                 Color32::TRANSPARENT
                             };
                             ui.painter().rect_filled(rect, Rounding::same(6.0), fill);
+                            if is_renaming {
+                                let edit_rect = egui::Rect::from_min_size(
+                                    egui::pos2(rect.left() + 8.0, rect.top() + 3.0),
+                                    Vec2::new((rect.width() - 210.0).max(120.0), 24.0),
+                                );
+                                let mut edit_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(edit_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                self.render_inline_rename_box(&mut edit_ui, edit_rect.width(), 22.0, false);
+                            } else {
+                                let p = ui.painter();
+                                p.text(
+                                    egui::pos2(rect.left() + 10.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    format!("{}  {}", active_kind.glyph(), truncate_chars(&e.name, 58)),
+                                    egui::FontId::proportional(13.0),
+                                    th.text_primary,
+                                );
+                            }
                             let p = ui.painter();
-                            p.text(
-                                egui::pos2(rect.left() + 10.0, rect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                format!("{}  {}", active_kind.glyph(), truncate_chars(&e.name, 58)),
-                                egui::FontId::proportional(13.0),
-                                th.text_primary,
-                            );
                             p.text(
                                 egui::pos2(rect.right() - 120.0, rect.center().y),
                                 egui::Align2::RIGHT_CENTER,
@@ -297,12 +354,25 @@ impl FastExplorerApp {
                                 egui::FontId::proportional(11.5),
                                 th.text_secondary,
                             );
-                            if resp.clicked() {
+                            if !is_renaming && resp.clicked() {
                                 select_file_path = Some(e.path.clone());
                             }
-                            if resp.double_clicked() {
+                            if !is_renaming && resp.double_clicked() {
                                 open_file_path = Some(e.path.clone());
                             }
+                            resp.context_menu(|ui| {
+                                if let Some(act) = show_item_context_menu(
+                                    ui,
+                                    e,
+                                    self.has_notepad_pp,
+                                    !self.clipboard_paths.is_empty(),
+                                    self.is_searching(),
+                                    false,
+                                    false,
+                                ) {
+                                    context_action = Some(act);
+                                }
+                            });
                         }
                     }
                 });
@@ -382,18 +452,69 @@ impl FastExplorerApp {
                                         .next()
                                         .unwrap_or("")
                                 );
+                                let is_sel = self.selected_paths.contains(&folder.path)
+                                    || self.selected_path.as_ref() == Some(&folder.path);
+                                let is_renaming = self.renaming_path.as_ref() == Some(&folder.path);
                                 draw_glass_folder_overlay(
                                     ui.painter(),
                                     folder_rect,
                                     tex_id,
-                                    &title,
+                                    if is_renaming { "" } else { &title },
                                     &size_str,
                                     &footer_str,
-                                    resp.hovered(),
+                                    resp.hovered() || is_sel,
                                 );
-                                if resp.clicked() {
+                                if is_sel {
+                                    ui.painter().rect_stroke(
+                                        folder_rect.expand(2.0),
+                                        Rounding::same(14.0),
+                                        Stroke::new(2.0_f32, Color32::from_rgb(59, 130, 246)),
+                                    );
+                                }
+                                if is_renaming {
+                                    let edit_rect = egui::Rect::from_min_size(
+                                        egui::pos2(
+                                            folder_rect.left() + 8.0,
+                                            folder_rect.top() + folder_rect.height() * 0.34,
+                                        ),
+                                        Vec2::new((folder_rect.width() - 16.0).max(60.0), 24.0),
+                                    );
+                                    let mut edit_ui = ui.new_child(
+                                        egui::UiBuilder::new()
+                                            .max_rect(edit_rect)
+                                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                    );
+                                    self.render_inline_rename_box(
+                                        &mut edit_ui,
+                                        edit_rect.width(),
+                                        22.0,
+                                        true,
+                                    );
+                                }
+                                if !is_renaming && resp.clicked() {
+                                    select_file_path = Some(folder.path.clone());
+                                }
+                                if !is_renaming && resp.double_clicked() {
                                     nav_dir = Some(folder.path.clone());
                                 }
+                                resp.context_menu(|ui| {
+                                    let is_pinned = self.is_custom_pinned(&folder.path);
+                                    let is_builtin_pin = self
+                                        .pinned_places
+                                        .iter()
+                                        .any(|p| p.path == folder.path);
+                                    if let Some(act) = show_item_context_menu(
+                                        ui,
+                                        folder,
+                                        self.has_notepad_pp,
+                                        !self.clipboard_paths.is_empty(),
+                                        self.is_searching(),
+                                        is_pinned,
+                                        is_builtin_pin,
+                                    ) {
+                                        context_action = Some(act);
+                                    }
+                                });
                             }
                             ui.add_space(10.0);
                         }
@@ -506,6 +627,10 @@ impl FastExplorerApp {
         if let Some(fp) = open_file_path {
             let ctx = ui.ctx().clone();
             self.open_file(&ctx, fp);
+        }
+        if let Some(act) = context_action {
+            let ctx = ui.ctx().clone();
+            self.apply_context_action(act, &ctx);
         }
     }
 
@@ -819,7 +944,7 @@ impl FastExplorerApp {
                     if is_drop_target {
                         self.drop_target_dir = Some(entry.path.clone());
                     }
-                    if resp.drag_started() && self.marquee_start.is_none() {
+                    if !is_renaming && resp.drag_started() && self.marquee_start.is_none() {
                         if pointer_in_name || is_selected {
                             if !self.selected_paths.contains(&entry.path) {
                                 self.select_single(entry.path.clone());
@@ -903,21 +1028,7 @@ impl FastExplorerApp {
                     };
 
                     if is_renaming {
-                        let edit = child_ui.add_sized(
-                            [name_text_w, 20.0],
-                            egui::TextEdit::singleline(&mut self.rename_buf),
-                        );
-                        if self.focus_rename {
-                            edit.request_focus();
-                            self.focus_rename = false;
-                        }
-                        if edit.lost_focus() {
-                            if child_ui.input(|i| i.key_pressed(Key::Enter)) {
-                                self.commit_rename();
-                            } else {
-                                self.renaming_path = None;
-                            }
-                        }
+                        self.render_inline_rename_box(&mut child_ui, name_text_w, 20.0, entry.is_dir);
                     } else {
                         let cmp_tag = if self.split_enabled && self.compare_enabled {
                             self.compare_maps[self.compare_pane_id.min(1)]
@@ -988,11 +1099,11 @@ impl FastExplorerApp {
                         egui::Align::RIGHT,
                     );
 
-                    if resp.clicked() {
+                    if !is_renaming && resp.clicked() {
                         let (ctrl, shift) = ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
                         self.select_item_with_modifiers(&entry.path, ctrl, shift);
                     }
-                    if resp.double_clicked() {
+                    if !is_renaming && resp.double_clicked() {
                         if entry.is_dir {
                             open_dir = Some(entry.path.clone());
                         } else {
@@ -1216,36 +1327,57 @@ impl FastExplorerApp {
                                 }
                             }
 
-                            // Draw filename centered horizontally (up to 2 lines with ellipsis)
-                            let base_tc = if is_selected {
-                                th.row_selected_text
+                            // Draw filename centered horizontally (or inline rename input)
+                            let is_renaming = self.renaming_path.as_ref() == Some(&entry.path);
+                            if is_renaming {
+                                let edit_rect = egui::Rect::from_min_size(
+                                    egui::pos2(rect.left() + 4.0, slot_bottom + 3.0),
+                                    Vec2::new((rect.width() - 8.0).max(48.0), 24.0),
+                                );
+                                let mut edit_ui = ui.new_child(
+                                    egui::UiBuilder::new()
+                                        .max_rect(edit_rect)
+                                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                                );
+                                self.render_inline_rename_box(
+                                    &mut edit_ui,
+                                    edit_rect.width(),
+                                    22.0,
+                                    entry.is_dir,
+                                );
                             } else {
-                                th.text_primary
-                            };
-                            let text_color = if is_cut {
-                                base_tc.gamma_multiply(0.45)
-                            } else {
-                                base_tc
-                            };
-                            let mut job = egui::text::LayoutJob::simple(
-                                entry.name.clone(),
-                                egui::FontId::proportional(12.0),
-                                text_color,
-                                rect.width() - 12.0,
-                            );
-                            job.halign = egui::Align::Center;
-                            job.wrap.max_rows = 2;
-                            job.wrap.break_anywhere = true;
-                            let galley = ui.fonts(|f| f.layout_job(job));
-                            let text_pos = egui::pos2(rect.center().x, slot_bottom + 6.0);
-                            ui.painter().with_clip_rect(ui.clip_rect().intersect(rect)).galley(text_pos, galley, text_color);
+                                let base_tc = if is_selected {
+                                    th.row_selected_text
+                                } else {
+                                    th.text_primary
+                                };
+                                let text_color = if is_cut {
+                                    base_tc.gamma_multiply(0.45)
+                                } else {
+                                    base_tc
+                                };
+                                let mut job = egui::text::LayoutJob::simple(
+                                    entry.name.clone(),
+                                    egui::FontId::proportional(12.0),
+                                    text_color,
+                                    rect.width() - 12.0,
+                                );
+                                job.halign = egui::Align::Center;
+                                job.wrap.max_rows = 2;
+                                job.wrap.break_anywhere = true;
+                                let galley = ui.fonts(|f| f.layout_job(job));
+                                let text_pos = egui::pos2(rect.center().x, slot_bottom + 6.0);
+                                ui.painter()
+                                    .with_clip_rect(ui.clip_rect().intersect(rect))
+                                    .galley(text_pos, galley, text_color);
+                            }
 
-                            if resp.clicked() {
+                            if !is_renaming && resp.clicked() {
                                 let (ctrl, shift) =
                                     ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
                                 self.select_item_with_modifiers(&entry.path, ctrl, shift);
                             }
-                            if resp.double_clicked() {
+                            if !is_renaming && resp.double_clicked() {
                                 if entry.is_dir {
                                     open_dir = Some(entry.path.clone());
                                 } else {
@@ -1429,21 +1561,27 @@ impl FastExplorerApp {
                             }
                             tile_ui.add_space(8.0);
 
+                            let is_renaming = self.renaming_path.as_ref() == Some(&entry.path);
                             tile_ui.vertical(|ui| {
                                 ui.add_space(6.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&entry.name)
-                                            .size(13.0)
-                                            .color(if is_selected {
-                                                th.row_selected_text
-                                            } else {
-                                                th.text_primary
-                                            }),
-                                    )
-                                    .truncate()
-                                    .selectable(false),
-                                );
+                                if is_renaming {
+                                    let w = (rect.width() - tile_icon_sz - 28.0).max(80.0);
+                                    self.render_inline_rename_box(ui, w, 20.0, entry.is_dir);
+                                } else {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&entry.name)
+                                                .size(13.0)
+                                                .color(if is_selected {
+                                                    th.row_selected_text
+                                                } else {
+                                                    th.text_primary
+                                                }),
+                                        )
+                                        .truncate()
+                                        .selectable(false),
+                                    );
+                                }
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(&entry.type_name)
@@ -1462,12 +1600,12 @@ impl FastExplorerApp {
                                 }
                             });
 
-                            if resp.clicked() {
+                            if !is_renaming && resp.clicked() {
                                 let (ctrl, shift) =
                                     ui.input(|i| (i.modifiers.ctrl, i.modifiers.shift));
                                 self.select_item_with_modifiers(&entry.path, ctrl, shift);
                             }
-                            if resp.double_clicked() {
+                            if !is_renaming && resp.double_clicked() {
                                 if entry.is_dir {
                                     open_dir = Some(entry.path.clone());
                                 } else {
@@ -1608,10 +1746,8 @@ impl FastExplorerApp {
             ContextAction::CopyPath(p) => {
                 ctx.copy_text(p.display().to_string());
             }
-            ContextAction::Rename(p, name) => {
-                self.renaming_path = Some(p);
-                self.rename_buf = name;
-                self.focus_rename = true;
+            ContextAction::Rename(p, _name) => {
+                self.start_rename(p);
             }
             ContextAction::Delete(p) => {
                 if !self.selected_paths.contains(&p) {

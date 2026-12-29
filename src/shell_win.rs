@@ -828,6 +828,27 @@ pub fn open_in_windows_explorer(path: &Path) {
     }
 }
 
+pub fn rename_shell_item(path: &Path, new_name: &str) -> bool {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let ok = (|| -> windows::core::Result<bool> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            let item: IShellItem = resolve_shell_item(path)?;
+            let wname = to_wide_str(new_name);
+            op.RenameItem(&item, PCWSTR(wname.as_ptr()), None)?;
+            op.PerformOperations()?;
+            Ok(!op.GetAnyOperationsAborted()?.as_bool())
+        }
+    })()
+    .unwrap_or(false);
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    ok
+}
+
 fn delete_with_ifileoperation(paths: &[PathBuf], permanent: bool) -> bool {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
     let ok = (|| -> windows::core::Result<bool> {

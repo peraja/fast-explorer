@@ -26,8 +26,9 @@ use crate::shell_win::{
     get_shell_parent, is_active_window_maximized, is_disk_image_path, is_shell_namespace_path,
     is_vk_down, is_win_e_enabled, load_blurred_wallpaper, maximize_active_window,
     mount_and_open_disk_image, move_many_to_recycle_bin, open_with_shell, permanently_delete_many,
-    set_clipboard_files, show_properties_dialog, spawn_dir_watcher, start_os_files_drag,
-    sync_win_e_copy_if_enabled, transfer_items_with_shell, IconRgba, SidebarPlace, UpdateInfo,
+    rename_shell_item, set_clipboard_files, show_properties_dialog, spawn_dir_watcher,
+    start_os_files_drag, sync_win_e_copy_if_enabled, transfer_items_with_shell, IconRgba,
+    SidebarPlace, UpdateInfo,
 };
 use crate::tidy::{
     classify_file, is_actively_downloading, scan_folder_deep_progressive, DeepFolderInsights,
@@ -153,7 +154,7 @@ pub(crate) struct FastExplorerApp {
     pub(crate) last_scroll_y: f32,
     pub(crate) last_scroll_view_h: f32,
 
-    pub(crate) pending_select_path: Option<PathBuf>,
+    pub(crate) pending_select_paths: Vec<PathBuf>,
     pub(crate) folder_prefs: HashMap<String, FolderPref>,
 
     // Clipboard & background refresh
@@ -378,7 +379,7 @@ impl FastExplorerApp {
             last_scroll_y: 0.0,
             last_scroll_view_h: 0.0,
 
-            pending_select_path: initial_select,
+            pending_select_paths: initial_select.into_iter().collect(),
             folder_prefs,
 
             clipboard_paths: Vec::new(),
@@ -781,6 +782,13 @@ impl FastExplorerApp {
         {
             return;
         }
+        self.force_silent_refresh();
+    }
+
+    pub(crate) fn force_silent_refresh(&mut self) {
+        if is_home_path(&self.current_path) || self.is_searching() {
+            return;
+        }
         self.next_dir_seq += 1;
         self.dir_seq = self.next_dir_seq;
         self.folder_size_cache.remove(&self.current_path);
@@ -1070,11 +1078,57 @@ impl FastExplorerApp {
             Vec::new()
         };
         std::thread::spawn(move || {
+            let is_shell_dst = is_shell_namespace_path(&dst_dir);
+            let before_names: HashSet<String> = if !is_shell_dst {
+                std::fs::read_dir(&dst_dir)
+                    .ok()
+                    .map(|rd| {
+                        rd.flatten()
+                            .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
+
             let ok = transfer_items_with_shell(&srcs, &dst_dir, is_copy);
+
+            let pasted_paths: Vec<PathBuf> = if ok && !is_shell_dst {
+                let mut created: Vec<PathBuf> = std::fs::read_dir(&dst_dir)
+                    .ok()
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter(|e| {
+                                !before_names
+                                    .contains(&e.file_name().to_string_lossy().to_lowercase())
+                            })
+                            .map(|e| e.path())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if created.is_empty() {
+                    // Fallback when user replaced an existing file with the same name
+                    for s in &srcs {
+                        if let Some(fname) = s.file_name() {
+                            let target = dst_dir.join(fname);
+                            if target.exists() {
+                                created.push(target);
+                            }
+                        }
+                    }
+                }
+                created
+            } else {
+                Vec::new()
+            };
+
             let _ = tx.send(UpdateEvent::FileOpDone {
                 ok,
                 clear_cut_paths,
                 deleted_paths: Vec::new(),
+                pasted_dst: Some(dst_dir),
+                pasted_paths,
             });
             ctx_c.request_repaint();
         });
@@ -1210,9 +1264,32 @@ impl FastExplorerApp {
                     self.rebuild_filtered_indices();
                     self.rebuild_display_rows();
                 }
-                if let Some(target_file) = self.pending_select_path.take() {
-                    self.select_single(target_file);
-                    self.scroll_to_selected = true;
+                if !self.pending_select_paths.is_empty() {
+                    let targets = std::mem::take(&mut self.pending_select_paths);
+                    let mut matched: Vec<PathBuf> = Vec::new();
+                    for t in &targets {
+                        let t_low = t.to_string_lossy().to_lowercase();
+                        if let Some(e) = self
+                            .all_entries
+                            .iter()
+                            .find(|e| e.path == *t || e.path.to_string_lossy().to_lowercase() == t_low)
+                        {
+                            matched.push(e.path.clone());
+                        }
+                    }
+                    if !matched.is_empty() {
+                        self.selected_paths.clear();
+                        for p in &matched {
+                            self.selected_paths.insert(p.clone());
+                        }
+                        self.selected_path = Some(matched[0].clone());
+                        self.selection_anchor = Some(matched[0].clone());
+                        self.preview_show_insights = false;
+                        self.scroll_to_selected = true;
+                    } else if let Some(first) = targets.into_iter().next() {
+                        self.select_single(first);
+                        self.scroll_to_selected = true;
+                    }
                 }
                 self.recompute_compare_maps();
             } else if self.split_enabled && resp.seq == self.split_pane.dir_seq {
@@ -1371,6 +1448,8 @@ impl FastExplorerApp {
                     ok,
                     clear_cut_paths,
                     deleted_paths,
+                    pasted_dst,
+                    pasted_paths,
                 } => {
                     self.active_file_ops = self.active_file_ops.saturating_sub(1);
                     if self.active_file_ops == 0 {
@@ -1432,10 +1511,24 @@ impl FastExplorerApp {
                         }
                         self.deep_insights_cache.remove(&self.current_path);
                         self.last_deep_insights_req = None;
-                        self.silent_refresh();
+                        if !pasted_paths.is_empty()
+                            && pasted_dst.as_ref() == Some(&self.current_path)
+                        {
+                            self.pending_select_paths = pasted_paths.clone();
+                            self.force_silent_refresh();
+                        } else {
+                            self.silent_refresh();
+                        }
                         if self.split_enabled {
                             self.swap_split_pane();
-                            self.silent_refresh();
+                            if !pasted_paths.is_empty()
+                                && pasted_dst.as_ref() == Some(&self.current_path)
+                            {
+                                self.pending_select_paths = pasted_paths;
+                                self.force_silent_refresh();
+                            } else {
+                                self.silent_refresh();
+                            }
                             self.swap_split_pane();
                         }
                         self.recompute_compare_maps();
@@ -1864,7 +1957,30 @@ impl FastExplorerApp {
         self.textures.get(self.mac_icon_key_for_dir(path))
     }
 
+    pub(crate) fn start_rename(&mut self, path: PathBuf) {
+        let fname = self
+            .active_entries()
+            .iter()
+            .find(|e| e.path == path)
+            .map(|e| e.name.clone())
+            .or_else(|| {
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_default();
+        if fname.is_empty() {
+            return;
+        }
+        self.renaming_path = Some(path);
+        self.rename_buf = fname;
+        self.focus_rename = true;
+        self.scroll_to_selected = true;
+    }
+
     pub(crate) fn create_new_folder(&mut self) {
+        if is_home_path(&self.current_path) || is_shell_namespace_path(&self.current_path) {
+            return;
+        }
         let mut idx = 1;
         loop {
             let name = if idx == 1 {
@@ -1875,10 +1991,11 @@ impl FastExplorerApp {
             let candidate = self.current_path.join(&name);
             if !candidate.exists() {
                 if std::fs::create_dir(&candidate).is_ok() {
-                    self.refresh();
+                    self.pending_select_paths = vec![candidate.clone()];
                     self.renaming_path = Some(candidate);
                     self.rename_buf = name;
                     self.focus_rename = true;
+                    self.force_silent_refresh();
                 }
                 break;
             }
@@ -1888,13 +2005,36 @@ impl FastExplorerApp {
 
     pub(crate) fn commit_rename(&mut self) {
         if let Some(old_path) = self.renaming_path.take() {
-            let new_name = self.rename_buf.trim();
-            if !new_name.is_empty() {
-                if let Some(parent) = old_path.parent() {
-                    let new_path = parent.join(new_name);
-                    if new_path != old_path && std::fs::rename(&old_path, &new_path).is_ok() {
-                        self.select_single(new_path);
-                        self.refresh();
+            let new_name = self.rename_buf.trim().to_string();
+            if new_name.is_empty() {
+                return;
+            }
+            if is_shell_namespace_path(&old_path) {
+                if rename_shell_item(&old_path, &new_name) {
+                    self.force_silent_refresh();
+                } else {
+                    self.update_status = Some((
+                        "Gagal mengganti nama item di perangkat USB.".to_string(),
+                        Instant::now(),
+                    ));
+                }
+                return;
+            }
+            if let Some(parent) = old_path.parent() {
+                let new_path = parent.join(&new_name);
+                if new_path != old_path {
+                    match std::fs::rename(&old_path, &new_path) {
+                        Ok(()) => {
+                            self.pending_select_paths = vec![new_path.clone()];
+                            self.select_single(new_path);
+                            self.force_silent_refresh();
+                        }
+                        Err(e) => {
+                            self.update_status = Some((
+                                format!("Gagal mengganti nama: {e}"),
+                                Instant::now(),
+                            ));
+                        }
                     }
                 }
             }
@@ -1966,6 +2106,8 @@ impl FastExplorerApp {
                 ok,
                 clear_cut_paths: Vec::new(),
                 deleted_paths: if ok { targets } else { Vec::new() },
+                pasted_dst: None,
+                pasted_paths: Vec::new(),
             });
             ctx_c.request_repaint();
         });
@@ -2126,15 +2268,16 @@ impl FastExplorerApp {
                 show_properties_dialog(sel);
             }
         }
-        if input.key_pressed(Key::F2) && self.renaming_path.is_none() {
+        if input.key_pressed(Key::Escape) && self.renaming_path.is_some() {
+            self.renaming_path = None;
+        }
+        if input.key_pressed(Key::F2)
+            && input.focused
+            && self.renaming_path.is_none()
+            && !ctx.wants_keyboard_input()
+        {
             if let Some(sel) = self.selected_path.clone() {
-                let fname = sel
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                self.renaming_path = Some(sel);
-                self.rename_buf = fname;
-                self.focus_rename = true;
+                self.start_rename(sel);
             }
         }
         if input.focused && self.renaming_path.is_none() && !ctx.wants_keyboard_input() {
