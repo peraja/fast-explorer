@@ -2194,7 +2194,13 @@ impl FastExplorerApp {
                 self.step_selection(-1, shift);
             } else if input.key_pressed(Key::Enter) {
                 if let Some(sel) = self.selected_path.clone() {
-                    if sel.is_dir() {
+                    let is_dir = self
+                        .all_entries
+                        .iter()
+                        .find(|e| e.path == sel)
+                        .map(|e| e.is_dir)
+                        .unwrap_or_else(|| sel.is_dir());
+                    if is_dir {
                         self.load_dir(sel, true);
                     } else {
                         self.open_file(ctx, sel);

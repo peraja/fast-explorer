@@ -1,6 +1,8 @@
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use windows::core::{Interface, PCWSTR, HSTRING};
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
@@ -36,14 +38,14 @@ use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::Shell::{
     BHID_DataObject, BHID_EnumItems, DragQueryFileW, FileOperation, IEnumShellItems,
     IFileOperation, IShellItem, IShellItem2, IShellItemArray, IShellItemImageFactory,
-    SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
-    SHFileOperationW, SHGetFileInfoW, SHGetKnownFolderItem, SHGetKnownFolderPath,
-    SHParseDisplayName, ShellExecuteExW, ShellExecuteW, DROPFILES, FOF_ALLOWUNDO,
-    FOF_NOCONFIRMATION, FOF_RENAMEONCOLLISION, FOLDERID_ComputerFolder, FOLDERID_Desktop,
-    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
-    FO_COPY, FO_DELETE, FO_MOVE, HDROP, ILCreateFromPathW, ILFree, KF_FLAG_DEFAULT,
-    SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
-    SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SHCreateItemFromIDList, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
+    SHDoDragDrop, SHFileOperationW, SHGetFileInfoW, SHGetIDListFromObject, SHGetKnownFolderItem,
+    SHGetKnownFolderPath, SHParseDisplayName, ShellExecuteExW, ShellExecuteW, DROPFILES,
+    FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_RENAMEONCOLLISION, FOLDERID_ComputerFolder,
+    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures,
+    FOLDERID_Videos, FO_COPY, FO_DELETE, FO_MOVE, HDROP, ILCreateFromPathW, ILFree, ILGetSize,
+    KF_FLAG_DEFAULT, SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEINFOW, SHFILEOPSTRUCTW,
+    SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
     SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
     SIIGBF_THUMBNAILONLY,
 };
@@ -84,6 +86,60 @@ pub struct ShellDirItem {
 }
 
 const THIS_PC_CLSID: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+/// Cache of binary absolute PIDLs for Windows Shell namespace items (such as MTP/WPD USB phones).
+/// Windows WPD's `SHCreateItemFromParsingName` returns E_INVALIDARG (0x80070057) for sub-items
+/// inside MTP devices (e.g. `...\SID-{10001,,...}`), whereas `SHCreateItemFromIDList` always works.
+static SHELL_PIDL_CACHE: OnceLock<Mutex<HashMap<PathBuf, Vec<u8>>>> = OnceLock::new();
+
+fn shell_pidl_cache() -> &'static Mutex<HashMap<PathBuf, Vec<u8>>> {
+    SHELL_PIDL_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_shell_item_pidl(path: &Path, item: &IShellItem) {
+    unsafe {
+        if let Ok(pidl) = SHGetIDListFromObject(item) {
+            if !pidl.is_null() {
+                let sz = ILGetSize(Some(pidl as *const ITEMIDLIST)) as usize;
+                if sz > 0 && sz <= 65536 {
+                    let bytes = std::slice::from_raw_parts(pidl as *const u8, sz).to_vec();
+                    if let Ok(mut map) = shell_pidl_cache().lock() {
+                        if map.len() > 25_000 {
+                            map.clear();
+                        }
+                        map.insert(path.to_path_buf(), bytes);
+                    }
+                }
+                ILFree(Some(pidl as *const ITEMIDLIST));
+            }
+        }
+    }
+}
+
+fn get_cached_pidl_bytes(path: &Path) -> Option<Vec<u8>> {
+    shell_pidl_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(path).cloned())
+}
+
+fn resolve_shell_item(path: &Path) -> windows::core::Result<IShellItem> {
+    if is_shell_namespace_path(path) {
+        if let Some(bytes) = get_cached_pidl_bytes(path) {
+            if let Ok(item) = unsafe {
+                SHCreateItemFromIDList::<IShellItem>(bytes.as_ptr() as *const ITEMIDLIST)
+            } {
+                return Ok(item);
+            }
+        }
+    }
+    let wide = to_wide(path.as_os_str());
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)? };
+    if is_shell_namespace_path(path) {
+        cache_shell_item_pidl(path, &item);
+    }
+    Ok(item)
+}
 
 #[inline]
 pub fn is_shell_namespace_path(path: &Path) -> bool {
@@ -131,9 +187,11 @@ fn append_portable_devices(out: &mut Vec<SidebarPlace>) {
                     if !display.is_empty()
                         && parsing.starts_with(&format!("{THIS_PC_CLSID}\\"))
                     {
+                        let p = PathBuf::from(parsing);
+                        cache_shell_item_pidl(&p, &item);
                         out.push(SidebarPlace {
                             label: display,
-                            path: PathBuf::from(parsing),
+                            path: p,
                             free_bytes: 0,
                             total_bytes: 0,
                             is_portable: true,
@@ -166,12 +224,9 @@ pub fn list_shell_folder(path: &Path) -> Result<Vec<ShellDirItem>, String> {
     };
 
     let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-    let wide = to_wide(path.as_os_str());
     let result = (|| -> Result<Vec<ShellDirItem>, String> {
-        let folder: IShellItem = unsafe {
-            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)
-                .map_err(|_| "Perangkat USB tidak ditemukan atau telah dicabut.".to_string())?
-        };
+        let folder: IShellItem = resolve_shell_item(path)
+            .map_err(|_| "Perangkat USB tidak ditemukan atau telah dicabut.".to_string())?;
         let enum_items: IEnumShellItems = unsafe {
             folder
                 .BindToHandler(None, &BHID_EnumItems)
@@ -196,6 +251,8 @@ pub fn list_shell_folder(path: &Path) -> Result<Vec<ShellDirItem>, String> {
                     fetched = 0;
                     continue;
                 }
+                let child_path = PathBuf::from(parsing);
+                cache_shell_item_pidl(&child_path, &item);
                 let attrs = unsafe { item.GetAttributes(SFGAO_FOLDER) }.unwrap_or_default();
                 let is_dir = (attrs & SFGAO_FOLDER).0 != 0;
                 let mut size = 0u64;
@@ -214,7 +271,7 @@ pub fn list_shell_folder(path: &Path) -> Result<Vec<ShellDirItem>, String> {
                 }
                 items.push(ShellDirItem {
                     name,
-                    path: PathBuf::from(parsing),
+                    path: child_path,
                     is_dir,
                     size,
                     modified_secs,
@@ -234,8 +291,7 @@ pub fn list_shell_folder(path: &Path) -> Result<Vec<ShellDirItem>, String> {
 
 pub fn get_shell_display_name(path: &Path) -> Option<String> {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-    let wide = to_wide(path.as_os_str());
-    let name = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
+    let name = resolve_shell_item(path)
         .ok()
         .and_then(|item| unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }.ok())
         .and_then(pwstr_to_string_and_free);
@@ -249,14 +305,20 @@ pub fn get_shell_display_name(path: &Path) -> Option<String> {
 
 pub fn get_shell_parent(path: &Path) -> Option<PathBuf> {
     let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-    let wide = to_wide(path.as_os_str());
-    let parent = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
+    let parent = resolve_shell_item(path)
         .ok()
         .and_then(|item| unsafe { item.GetParent() }.ok())
-        .and_then(|p| unsafe { p.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }.ok())
-        .and_then(pwstr_to_string_and_free)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(THIS_PC_CLSID))
-        .map(PathBuf::from);
+        .and_then(|p| {
+            let s = unsafe { p.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
+                .ok()
+                .and_then(pwstr_to_string_and_free)?;
+            if s.is_empty() || s.eq_ignore_ascii_case(THIS_PC_CLSID) {
+                return None;
+            }
+            let pb = PathBuf::from(s);
+            cache_shell_item_pidl(&pb, &p);
+            Some(pb)
+        });
     if com_ok {
         unsafe {
             CoUninitialize();
@@ -399,6 +461,9 @@ pub fn get_drives() -> Vec<SidebarPlace> {
 
 /// Extract the exact Windows Shell icon for a path (or extension if `use_file_attrs` is true).
 pub fn extract_shell_icon(path: &Path, large: bool, use_file_attrs: bool) -> Option<IconRgba> {
+    if is_shell_namespace_path(path) {
+        return extract_shell_large_icon(path, if large { 32 } else { 20 });
+    }
     let wide = to_wide(path.as_os_str());
     let mut shfi = SHFILEINFOW::default();
     let mut flags = SHGFI_ICON | if large { SHGFI_LARGEICON } else { SHGFI_SMALLICON };
@@ -457,9 +522,12 @@ pub fn get_file_type_name(path: &Path, is_dir: bool) -> String {
 
 /// Extract a crisp large Windows Shell icon (without file content thumbnail) using IShellItemImageFactory.
 pub fn extract_shell_large_icon(path: &Path, size: i32) -> Option<IconRgba> {
-    let wide = to_wide(path.as_os_str());
-    let factory: IShellItemImageFactory =
-        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? };
+    let factory: IShellItemImageFactory = if is_shell_namespace_path(path) {
+        resolve_shell_item(path).ok()?.cast().ok()?
+    } else {
+        let wide = to_wide(path.as_os_str());
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? }
+    };
 
     let sz = SIZE { cx: size, cy: size };
     let hbmp = unsafe {
@@ -478,9 +546,12 @@ pub fn extract_shell_large_icon(path: &Path, size: i32) -> Option<IconRgba> {
 /// Extract a real Windows Shell thumbnail (for images, PDFs, Office docs, videos, etc.)
 /// using IShellItemImageFactory. Must be called from a COM-initialized thread.
 pub fn extract_shell_thumbnail(path: &Path, size: i32) -> Option<IconRgba> {
-    let wide = to_wide(path.as_os_str());
-    let factory: IShellItemImageFactory =
-        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? };
+    let factory: IShellItemImageFactory = if is_shell_namespace_path(path) {
+        resolve_shell_item(path).ok()?.cast().ok()?
+    } else {
+        let wide = to_wide(path.as_os_str());
+        unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None).ok()? }
+    };
 
     let sz = SIZE { cx: size, cy: size };
     let hbmp = unsafe {
@@ -666,24 +737,40 @@ pub fn eject_drive(path: &Path) -> bool {
 pub fn open_with_shell(path: &Path) {
     if is_shell_namespace_path(path) {
         let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
-        let wide_path = to_wide(path.as_os_str());
-        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-        if unsafe { SHParseDisplayName(PCWSTR(wide_path.as_ptr()), None, &mut pidl, 0, None).is_ok() }
-            && !pidl.is_null()
-        {
-            let wide_op = to_wide_str("open");
+        let wide_op = to_wide_str("open");
+        if let Some(pidl_bytes) = get_cached_pidl_bytes(path) {
             let mut sei = SHELLEXECUTEINFOW {
                 cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
                 fMask: SEE_MASK_INVOKEIDLIST,
                 hwnd: unsafe { GetForegroundWindow() },
                 lpVerb: PCWSTR(wide_op.as_ptr()),
-                lpIDList: pidl as *mut _,
+                lpIDList: pidl_bytes.as_ptr() as *mut _,
                 nShow: SW_SHOWNORMAL.0,
                 ..Default::default()
             };
             unsafe {
                 let _ = ShellExecuteExW(&mut sei);
-                ILFree(Some(pidl as *const _));
+            }
+        } else {
+            let wide_path = to_wide(path.as_os_str());
+            let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+            if unsafe {
+                SHParseDisplayName(PCWSTR(wide_path.as_ptr()), None, &mut pidl, 0, None).is_ok()
+            } && !pidl.is_null()
+            {
+                let mut sei = SHELLEXECUTEINFOW {
+                    cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                    fMask: SEE_MASK_INVOKEIDLIST,
+                    hwnd: unsafe { GetForegroundWindow() },
+                    lpVerb: PCWSTR(wide_op.as_ptr()),
+                    lpIDList: pidl as *mut _,
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                unsafe {
+                    let _ = ShellExecuteExW(&mut sei);
+                    ILFree(Some(pidl as *const _));
+                }
             }
         }
         if com_ok {
@@ -723,7 +810,7 @@ pub fn open_with_shell(path: &Path) {
 pub fn open_in_windows_explorer(path: &Path) {
     let wide_op = to_wide_str("open");
     let wide_exe = to_wide_str("explorer.exe");
-    let arg = if path.is_dir() {
+    let arg = if path.is_dir() || is_shell_namespace_path(path) {
         format!("\"{}\"", path.display())
     } else {
         format!("/select,\"{}\"", path.display())
@@ -753,8 +840,7 @@ fn delete_with_ifileoperation(paths: &[PathBuf], permanent: bool) -> bool {
             }
             let mut added = 0usize;
             for p in paths {
-                let w = to_wide(p.as_os_str());
-                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None) {
+                if let Ok(item) = resolve_shell_item(p) {
                     if op.DeleteItem(&item, None).is_ok() {
                         added += 1;
                     }
@@ -781,15 +867,10 @@ fn transfer_with_ifileoperation(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool)
     let ok = (|| -> windows::core::Result<bool> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-            let wdst = to_wide(dst_dir.as_os_str());
-            let dst_item: IShellItem =
-                SHCreateItemFromParsingName(PCWSTR(wdst.as_ptr()), None)?;
+            let dst_item: IShellItem = resolve_shell_item(dst_dir)?;
             let mut added = 0usize;
             for p in srcs {
-                let w = to_wide(p.as_os_str());
-                if let Ok(src_item) =
-                    SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None)
-                {
+                if let Ok(src_item) = resolve_shell_item(p) {
                     let res = if is_copy {
                         op.CopyItem(&src_item, &dst_item, PCWSTR::null(), None)
                     } else {
@@ -1012,6 +1093,23 @@ pub fn open_with_dialog(path: &Path) {
 
 pub fn show_properties_dialog(path: &Path) {
     let wide_verb = to_wide_str("properties");
+    if is_shell_namespace_path(path) {
+        if let Some(pidl_bytes) = get_cached_pidl_bytes(path) {
+            let mut info = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_INVOKEIDLIST,
+                hwnd: HWND::default(),
+                lpVerb: PCWSTR(wide_verb.as_ptr()),
+                lpIDList: pidl_bytes.as_ptr() as *mut _,
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = ShellExecuteExW(&mut info);
+            }
+            return;
+        }
+    }
     let wide_path = to_wide(path.as_os_str());
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -1799,8 +1897,12 @@ fn unregister_shell_open_verb(shell_key: &str, open_key: &str, cmd_key: &str) {
     }
 }
 
-/// Kept for backward compatibility; safe per-verb handlers are now managed cleanly.
-pub fn cleanup_legacy_folder_override() {}
+/// Remove any legacy `HKCU\Software\Classes\Folder\shell\open` override created by older versions.
+/// Overriding `Folder\shell\open` with an empty `DelegateExecute` breaks Windows Shell virtual
+/// namespaces such as USB MTP/PTP phones, Control Panel, and Recycle Bin inside Windows Explorer.
+pub fn cleanup_legacy_folder_override() {
+    unregister_shell_open_verb(FOLDER_SHELL_SUBKEY, FOLDER_OPEN_SUBKEY, FOLDER_OPEN_CMD_SUBKEY);
+}
 
 pub fn passthrough_to_windows_explorer_arg(arg: &str) {
     let _ = std::process::Command::new("explorer.exe").arg(arg).spawn();
@@ -1885,10 +1987,11 @@ pub fn enable_win_e_handler() -> Result<(), String> {
         return Err("Gagal menulis pengaturan Win+E.".to_string());
     }
 
-    // Also route "Open folder" / "Show in folder" from browsers (Chrome/Edge/etc.),
-    // Download managers, and drives straight to Fast Explorer (only touching \shell\open).
+    // Route "Open folder" / "Show in folder" from browsers (Chrome/Edge/etc.),
+    // Download managers, and drives straight to Fast Explorer.
+    // Intentionally do NOT touch `Classes\Folder\shell\open` so Windows Explorer virtual
+    // namespaces (USB MTP/PTP phones, Recycle Bin, Control Panel) keep their native DelegateExecute.
     register_shell_open_verb(DIR_SHELL_SUBKEY, DIR_OPEN_CMD_SUBKEY, &folder_cmd_val);
-    register_shell_open_verb(FOLDER_SHELL_SUBKEY, FOLDER_OPEN_CMD_SUBKEY, &folder_cmd_val);
     register_shell_open_verb(DRIVE_SHELL_SUBKEY, DRIVE_OPEN_CMD_SUBKEY, &folder_cmd_val);
 
     // Register a clean per-user entry in Windows Installed Apps so everyday users can uninstall in 1 click
@@ -1927,8 +2030,6 @@ pub fn sync_win_e_copy_if_enabled() {
     let expected_folder_cmd = format!("\"{}\" \"%1\"", target_exe.display());
     if reg_read_default_sz(WIN_E_CMD_SUBKEY).as_deref() != Some(expected_cmd.as_str())
         || reg_read_default_sz(DIR_OPEN_CMD_SUBKEY).as_deref() != Some(expected_folder_cmd.as_str())
-        || reg_read_default_sz(FOLDER_OPEN_CMD_SUBKEY).as_deref()
-            != Some(expected_folder_cmd.as_str())
         || reg_read_default_sz(DRIVE_OPEN_CMD_SUBKEY).as_deref()
             != Some(expected_folder_cmd.as_str())
     {

@@ -111,7 +111,7 @@ pub fn spawn_dir_worker(
                             } else if let Some(cached) = type_cache.get(&ext_lower) {
                                 cached.clone()
                             } else {
-                                let t = get_file_type_name(Path::new(&item.name), true);
+                                let t = get_file_type_name(Path::new(&item.name), false);
                                 type_cache.insert(ext_lower.clone(), t.clone());
                                 t
                             };
