@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{unbounded, Receiver, Sender};
@@ -10,7 +10,7 @@ use windows::Win32::System::Com::{
 
 use crate::shell_win::{
     extract_shell_icon, extract_shell_large_icon, extract_shell_thumbnail, get_file_type_name,
-    render_pdf_page, IconRgba,
+    is_shell_namespace_path, list_shell_folder, render_pdf_page, IconRgba,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -79,6 +79,9 @@ pub fn spawn_dir_worker(
     ctx: egui::Context,
 ) {
     std::thread::spawn(move || {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
         while let Ok(mut req) = rx.recv() {
             // Drain to latest request so rapid navigation never queues up stale work
             while let Ok(newer) = rx.try_recv() {
@@ -89,7 +92,60 @@ pub fn spawn_dir_worker(
             let mut error = None;
             let mut type_cache: HashMap<String, String> = HashMap::new();
 
-            match std::fs::read_dir(&req.path) {
+            if is_shell_namespace_path(&req.path) {
+                match list_shell_folder(&req.path) {
+                    Ok(shell_items) => {
+                        for item in shell_items {
+                            let name_lower = item.name.to_lowercase();
+                            let ext_lower = if item.is_dir {
+                                String::new()
+                            } else {
+                                Path::new(&item.name)
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.to_lowercase())
+                                    .unwrap_or_default()
+                            };
+                            let type_name = if item.is_dir {
+                                "File folder".to_string()
+                            } else if let Some(cached) = type_cache.get(&ext_lower) {
+                                cached.clone()
+                            } else {
+                                let t = get_file_type_name(Path::new(&item.name), true);
+                                type_cache.insert(ext_lower.clone(), t.clone());
+                                t
+                            };
+                            let small_icon_key = if item.is_dir {
+                                format!("dir:{}", item.path.display())
+                            } else {
+                                format!("file:{}", item.path.display())
+                            };
+                            let large_icon_key = format!("l{small_icon_key}");
+                            let thumb_key = format!("thumb:{}", item.path.display());
+                            let preview_key = format!("prev:{}", item.path.display());
+                            entries.push(FileEntry {
+                                name: item.name,
+                                name_lower,
+                                path: item.path,
+                                is_dir: item.is_dir,
+                                is_hidden: false,
+                                size: item.size,
+                                modified_secs: item.modified_secs,
+                                type_name,
+                                small_icon_key,
+                                large_icon_key,
+                                thumb_key,
+                                preview_key,
+                                use_file_attrs_for_icon: false,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        error = Some(e);
+                    }
+                }
+            } else {
+                match std::fs::read_dir(&req.path) {
                 Ok(rd) => {
                     for item in rd.flatten() {
                         let path = item.path();
@@ -175,6 +231,7 @@ pub fn spawn_dir_worker(
                         _ => e.to_string(),
                     });
                 }
+            }
             }
 
             sort_entries(&mut entries, SortCol::Name, SortDir::Asc);

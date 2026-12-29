@@ -383,19 +383,27 @@ pub(crate) fn sidebar_tree_folder_row(
     (resp.clicked(), chev_resp.clicked(), hovered)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn sidebar_drive_row(
     ui: &mut egui::Ui,
     label: &str,
     tex_id: Option<egui::TextureId>,
     free_bytes: u64,
     total_bytes: u64,
+    is_portable: bool,
     selected: bool,
     expanded: bool,
     is_dragging: bool,
     th: &ThemeColors,
 ) -> (bool, bool, bool, egui::Response) {
     let has_space = total_bytes > 0;
-    let h = if has_space { 48.0 } else { 26.0 };
+    let h = if has_space {
+        48.0
+    } else if is_portable {
+        38.0
+    } else {
+        26.0
+    };
     let w = ui.available_width();
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
     let hovered = resp.hovered();
@@ -427,14 +435,31 @@ pub(crate) fn sidebar_drive_row(
     let chev_resp = ui.interact(chev_rect, resp.id.with("dchev"), Sense::click());
 
     let p = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
-    draw_tree_chevron(&p, chev_rect.center(), expanded, th.text_secondary);
+    if !is_portable {
+        draw_tree_chevron(&p, chev_rect.center(), expanded, th.text_secondary);
+    }
 
-    // Top row: icon + drive label
+    // Top row: icon + drive/device label
     let icon_rect = egui::Rect::from_min_size(
         egui::pos2(chev_rect.right() + 2.0, rect.top() + 5.0),
         Vec2::splat(17.0),
     );
-    if let Some(id) = tex_id {
+    if is_portable {
+        let ic = if selected {
+            Color32::from_rgb(56, 152, 245)
+        } else {
+            th.text_secondary
+        };
+        let phone_r = egui::Rect::from_center_size(icon_rect.center(), Vec2::new(11.0, 15.5));
+        p.rect_stroke(phone_r, Rounding::same(2.2), Stroke::new(1.3_f32, ic));
+        p.line_segment(
+            [
+                egui::pos2(phone_r.center().x - 2.0, phone_r.bottom() - 2.5),
+                egui::pos2(phone_r.center().x + 2.0, phone_r.bottom() - 2.5),
+            ],
+            Stroke::new(1.2_f32, ic),
+        );
+    } else if let Some(id) = tex_id {
         p.image(
             id,
             icon_rect,
@@ -525,6 +550,15 @@ pub(crate) fn sidebar_drive_row(
         );
 
         resp = resp.on_hover_text(format!("{label}\n{info_str} ({pct}% used)"));
+    } else if is_portable {
+        p.text(
+            egui::pos2(text_left, rect.top() + 23.0),
+            egui::Align2::LEFT_TOP,
+            "USB Portable Device",
+            egui::FontId::proportional(10.5),
+            th.text_muted,
+        );
+        resp = resp.on_hover_text(format!("{label}\nPerangkat USB (MTP/PTP)"));
     }
 
     (resp.clicked(), chev_resp.clicked(), hovered, resp)

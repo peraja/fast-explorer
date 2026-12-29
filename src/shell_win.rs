@@ -2,7 +2,7 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use windows::core::{PCWSTR, HSTRING};
+use windows::core::{Interface, PCWSTR, HSTRING};
 use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
@@ -18,7 +18,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_SIZE,
 };
 use windows::Win32::System::Threading::WaitForSingleObject;
-use windows::Win32::System::Com::{CoTaskMemFree, IDataObject};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject, CLSCTX_ALL,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
     SetClipboardData,
@@ -27,17 +30,22 @@ use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM
 use windows::Win32::System::Ole::{
     OleInitialize, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
 };
+use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, DragQueryFileW, DROPFILES, FOLDERID_Desktop, FOLDERID_Documents,
-    FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
-    ILCreateFromPathW, ILFree, IShellItemArray, IShellItemImageFactory,
-    SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHFileOperationW,
-    SHGetFileInfoW, SHGetKnownFolderPath, ShellExecuteExW, ShellExecuteW, FOF_ALLOWUNDO,
-    FOF_NOCONFIRMATION, FOF_RENAMEONCOLLISION, FO_COPY, FO_DELETE, FO_MOVE, KF_FLAG_DEFAULT,
+    BHID_DataObject, BHID_EnumItems, DragQueryFileW, FileOperation, IEnumShellItems,
+    IFileOperation, IShellItem, IShellItem2, IShellItemArray, IShellItemImageFactory,
+    SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists, SHDoDragDrop,
+    SHFileOperationW, SHGetFileInfoW, SHGetKnownFolderItem, SHGetKnownFolderPath,
+    SHParseDisplayName, ShellExecuteExW, ShellExecuteW, DROPFILES, FOF_ALLOWUNDO,
+    FOF_NOCONFIRMATION, FOF_RENAMEONCOLLISION, FOLDERID_ComputerFolder, FOLDERID_Desktop,
+    FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos,
+    FO_COPY, FO_DELETE, FO_MOVE, HDROP, ILCreateFromPathW, ILFree, KF_FLAG_DEFAULT,
     SEE_MASK_INVOKEIDLIST, SHELLEXECUTEINFOW, SHFILEINFOW, SHFILEOPSTRUCTW, SHGFI_ICON,
     SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
-    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, HDROP,
+    SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SIIGBF_THUMBNAILONLY,
 };
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
@@ -63,6 +71,198 @@ pub struct SidebarPlace {
     pub path: PathBuf,
     pub free_bytes: u64,
     pub total_bytes: u64,
+    pub is_portable: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ShellDirItem {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_secs: i64,
+}
+
+const THIS_PC_CLSID: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+#[inline]
+pub fn is_shell_namespace_path(path: &Path) -> bool {
+    path.to_str().map(|s| s.starts_with("::{")).unwrap_or(false)
+}
+
+fn pwstr_to_string_and_free(pwstr: windows::core::PWSTR) -> Option<String> {
+    if pwstr.is_null() {
+        return None;
+    }
+    let s = unsafe { pwstr.to_string().ok() };
+    unsafe {
+        CoTaskMemFree(Some(pwstr.0 as *const _));
+    }
+    s
+}
+
+/// Enumerate USB-connected portable devices (MTP/PTP phones, tablets, cameras) visible under This PC.
+fn append_portable_devices(out: &mut Vec<SidebarPlace>) {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let res: windows::core::Result<()> = (|| unsafe {
+        let computer: IShellItem =
+            SHGetKnownFolderItem(&FOLDERID_ComputerFolder, KF_FLAG_DEFAULT, None)?;
+        let enum_items: IEnumShellItems = computer.BindToHandler(None, &BHID_EnumItems)?;
+        let mut arr: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        while enum_items.Next(&mut arr, Some(&mut fetched)).is_ok() && fetched > 0 {
+            if let Some(item) = arr[0].take() {
+                let attrs = item
+                    .GetAttributes(SFGAO_FOLDER | SFGAO_FILESYSTEM)
+                    .unwrap_or_default();
+                let is_folder = (attrs & SFGAO_FOLDER).0 != 0;
+                let is_fs = (attrs & SFGAO_FILESYSTEM).0 != 0;
+                if is_folder && !is_fs {
+                    let display = item
+                        .GetDisplayName(SIGDN_NORMALDISPLAY)
+                        .ok()
+                        .and_then(pwstr_to_string_and_free)
+                        .unwrap_or_default();
+                    let parsing = item
+                        .GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)
+                        .ok()
+                        .and_then(pwstr_to_string_and_free)
+                        .unwrap_or_default();
+                    if !display.is_empty()
+                        && parsing.starts_with(&format!("{THIS_PC_CLSID}\\"))
+                    {
+                        out.push(SidebarPlace {
+                            label: display,
+                            path: PathBuf::from(parsing),
+                            free_bytes: 0,
+                            total_bytes: 0,
+                            is_portable: true,
+                        });
+                    }
+                }
+            }
+            fetched = 0;
+        }
+        Ok(())
+    })();
+    let _ = res;
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+}
+
+/// List children of a Windows Shell namespace folder (such as an MTP/PTP USB phone or storage).
+/// Must be called from a COM-initialized thread (or initializes COM automatically).
+pub fn list_shell_folder(path: &Path) -> Result<Vec<ShellDirItem>, String> {
+    const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC),
+        pid: 12,
+    };
+    const PKEY_DATE_MODIFIED: PROPERTYKEY = PROPERTYKEY {
+        fmtid: windows::core::GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC),
+        pid: 14,
+    };
+
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let wide = to_wide(path.as_os_str());
+    let result = (|| -> Result<Vec<ShellDirItem>, String> {
+        let folder: IShellItem = unsafe {
+            SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)
+                .map_err(|_| "Perangkat USB tidak ditemukan atau telah dicabut.".to_string())?
+        };
+        let enum_items: IEnumShellItems = unsafe {
+            folder
+                .BindToHandler(None, &BHID_EnumItems)
+                .map_err(|_| {
+                    "Tidak dapat membaca isi perangkat USB. Pastikan mode Transfer File (MTP) aktif di HP.".to_string()
+                })?
+        };
+        let mut items = Vec::new();
+        let mut arr: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        while unsafe { enum_items.Next(&mut arr, Some(&mut fetched)).is_ok() } && fetched > 0 {
+            if let Some(item) = arr[0].take() {
+                let name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }
+                    .ok()
+                    .and_then(pwstr_to_string_and_free)
+                    .unwrap_or_default();
+                let parsing = unsafe { item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
+                    .ok()
+                    .and_then(pwstr_to_string_and_free)
+                    .unwrap_or_default();
+                if name.is_empty() || parsing.is_empty() {
+                    fetched = 0;
+                    continue;
+                }
+                let attrs = unsafe { item.GetAttributes(SFGAO_FOLDER) }.unwrap_or_default();
+                let is_dir = (attrs & SFGAO_FOLDER).0 != 0;
+                let mut size = 0u64;
+                let mut modified_secs = 0i64;
+                if let Ok(item2) = item.cast::<IShellItem2>() {
+                    if !is_dir {
+                        size = unsafe { item2.GetUInt64(&PKEY_SIZE) }.unwrap_or(0);
+                    }
+                    if let Ok(ft) = unsafe { item2.GetFileTime(&PKEY_DATE_MODIFIED) } {
+                        let ticks = ((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64);
+                        let secs = ticks / 10_000_000;
+                        if secs > 11_644_473_600 {
+                            modified_secs = (secs - 11_644_473_600) as i64;
+                        }
+                    }
+                }
+                items.push(ShellDirItem {
+                    name,
+                    path: PathBuf::from(parsing),
+                    is_dir,
+                    size,
+                    modified_secs,
+                });
+            }
+            fetched = 0;
+        }
+        Ok(items)
+    })();
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    result
+}
+
+pub fn get_shell_display_name(path: &Path) -> Option<String> {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let wide = to_wide(path.as_os_str());
+    let name = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
+        .ok()
+        .and_then(|item| unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY) }.ok())
+        .and_then(pwstr_to_string_and_free);
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    name
+}
+
+pub fn get_shell_parent(path: &Path) -> Option<PathBuf> {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let wide = to_wide(path.as_os_str());
+    let parent = unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(wide.as_ptr()), None) }
+        .ok()
+        .and_then(|item| unsafe { item.GetParent() }.ok())
+        .and_then(|p| unsafe { p.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }.ok())
+        .and_then(pwstr_to_string_and_free)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(THIS_PC_CLSID))
+        .map(PathBuf::from);
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    parent
 }
 
 fn to_wide(s: &OsStr) -> Vec<u16> {
@@ -79,6 +279,7 @@ pub fn get_known_folders() -> Vec<SidebarPlace> {
         path: PathBuf::from("home://"),
         free_bytes: 0,
         total_bytes: 0,
+        is_portable: false,
     }];
     let defs = [
         ("Desktop", &FOLDERID_Desktop),
@@ -100,6 +301,7 @@ pub fn get_known_folders() -> Vec<SidebarPlace> {
                         path: PathBuf::from(s),
                         free_bytes: 0,
                         total_bytes: 0,
+                        is_portable: false,
                     });
                 }
             }
@@ -187,9 +389,11 @@ pub fn get_drives() -> Vec<SidebarPlace> {
                 path: PathBuf::from(root),
                 free_bytes: free_avail,
                 total_bytes,
+                is_portable: false,
             });
         }
     }
+    append_portable_devices(&mut out);
     out
 }
 
@@ -460,6 +664,35 @@ pub fn eject_drive(path: &Path) -> bool {
 }
 
 pub fn open_with_shell(path: &Path) {
+    if is_shell_namespace_path(path) {
+        let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+        let wide_path = to_wide(path.as_os_str());
+        let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+        if unsafe { SHParseDisplayName(PCWSTR(wide_path.as_ptr()), None, &mut pidl, 0, None).is_ok() }
+            && !pidl.is_null()
+        {
+            let wide_op = to_wide_str("open");
+            let mut sei = SHELLEXECUTEINFOW {
+                cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+                fMask: SEE_MASK_INVOKEIDLIST,
+                hwnd: unsafe { GetForegroundWindow() },
+                lpVerb: PCWSTR(wide_op.as_ptr()),
+                lpIDList: pidl as *mut _,
+                nShow: SW_SHOWNORMAL.0,
+                ..Default::default()
+            };
+            unsafe {
+                let _ = ShellExecuteExW(&mut sei);
+                ILFree(Some(pidl as *const _));
+            }
+        }
+        if com_ok {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+        return;
+    }
     let wide_op = to_wide_str("open");
     let wide_path = to_wide(path.as_os_str());
     let ret = unsafe {
@@ -508,9 +741,87 @@ pub fn open_in_windows_explorer(path: &Path) {
     }
 }
 
+fn delete_with_ifileoperation(paths: &[PathBuf], permanent: bool) -> bool {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let ok = (|| -> windows::core::Result<bool> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            if !permanent {
+                let _ = op.SetOperationFlags(windows::Win32::UI::Shell::FILEOPERATION_FLAGS(
+                    FOF_ALLOWUNDO.0 as u32,
+                ));
+            }
+            let mut added = 0usize;
+            for p in paths {
+                let w = to_wide(p.as_os_str());
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None) {
+                    if op.DeleteItem(&item, None).is_ok() {
+                        added += 1;
+                    }
+                }
+            }
+            if added == 0 {
+                return Ok(false);
+            }
+            op.PerformOperations()?;
+            Ok(!op.GetAnyOperationsAborted()?.as_bool())
+        }
+    })()
+    .unwrap_or(false);
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    ok
+}
+
+fn transfer_with_ifileoperation(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool) -> bool {
+    let com_ok = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok() };
+    let ok = (|| -> windows::core::Result<bool> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            let wdst = to_wide(dst_dir.as_os_str());
+            let dst_item: IShellItem =
+                SHCreateItemFromParsingName(PCWSTR(wdst.as_ptr()), None)?;
+            let mut added = 0usize;
+            for p in srcs {
+                let w = to_wide(p.as_os_str());
+                if let Ok(src_item) =
+                    SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(w.as_ptr()), None)
+                {
+                    let res = if is_copy {
+                        op.CopyItem(&src_item, &dst_item, PCWSTR::null(), None)
+                    } else {
+                        op.MoveItem(&src_item, &dst_item, PCWSTR::null(), None)
+                    };
+                    if res.is_ok() {
+                        added += 1;
+                    }
+                }
+            }
+            if added == 0 {
+                return Ok(false);
+            }
+            op.PerformOperations()?;
+            Ok(!op.GetAnyOperationsAborted()?.as_bool())
+        }
+    })()
+    .unwrap_or(false);
+    if com_ok {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+    ok
+}
+
 fn delete_many_with_shell(paths: &[PathBuf], permanent: bool) -> bool {
     if paths.is_empty() {
         return false;
+    }
+    if paths.iter().any(|p| is_shell_namespace_path(p)) {
+        return delete_with_ifileoperation(paths, permanent);
     }
     let mut wide: Vec<u16> = Vec::new();
     for p in paths {
@@ -554,6 +865,9 @@ pub fn permanently_delete_many(paths: &[PathBuf]) -> bool {
 pub fn transfer_items_with_shell(srcs: &[PathBuf], dst_dir: &Path, is_copy: bool) -> bool {
     if srcs.is_empty() {
         return false;
+    }
+    if is_shell_namespace_path(dst_dir) || srcs.iter().any(|p| is_shell_namespace_path(p)) {
+        return transfer_with_ifileoperation(srcs, dst_dir, is_copy);
     }
 
     // Handle same-folder copies individually with "- Copy" naming to avoid SHFileOperationW DE_SAMEFILE (0x71)

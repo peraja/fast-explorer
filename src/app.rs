@@ -22,12 +22,12 @@ use crate::persistence::{
 };
 use crate::shell_win::{
     apply_window_backdrop, check_for_github_update, find_notepad_pp, get_clipboard_files,
-    get_drives, get_known_folders, get_primary_screen_size, is_active_window_maximized,
-    is_disk_image_path, is_vk_down, is_win_e_enabled, load_blurred_wallpaper,
-    maximize_active_window, mount_and_open_disk_image, move_many_to_recycle_bin, open_with_shell,
-    permanently_delete_many, set_clipboard_files, show_properties_dialog, spawn_dir_watcher,
-    start_os_files_drag, sync_win_e_copy_if_enabled, transfer_items_with_shell, IconRgba,
-    SidebarPlace, UpdateInfo,
+    get_drives, get_known_folders, get_primary_screen_size, get_shell_display_name,
+    get_shell_parent, is_active_window_maximized, is_disk_image_path, is_shell_namespace_path,
+    is_vk_down, is_win_e_enabled, load_blurred_wallpaper, maximize_active_window,
+    mount_and_open_disk_image, move_many_to_recycle_bin, open_with_shell, permanently_delete_many,
+    set_clipboard_files, show_properties_dialog, spawn_dir_watcher, start_os_files_drag,
+    sync_win_e_copy_if_enabled, transfer_items_with_shell, IconRgba, SidebarPlace, UpdateInfo,
 };
 use crate::tidy::{
     classify_file, is_actively_downloading, scan_folder_deep_progressive, DeepFolderInsights,
@@ -44,6 +44,7 @@ use crate::ui_widgets::group_key_for_entry;
 pub(crate) struct FastExplorerApp {
     pub(crate) current_path: PathBuf,
     pub(crate) address_input: String,
+    pub(crate) shell_display_names: HashMap<PathBuf, String>,
     pub(crate) focus_address: bool,
     pub(crate) search_query: String,
     pub(crate) focus_search: bool,
@@ -274,6 +275,7 @@ impl FastExplorerApp {
         let mut app = Self {
             current_path: initial_path.clone(),
             address_input: initial_path.display().to_string(),
+            shell_display_names: HashMap::new(),
             focus_address: false,
             search_query: String::new(),
             focus_search: false,
@@ -684,6 +686,17 @@ impl FastExplorerApp {
         self.current_path = path.clone();
         self.address_input = if is_home_path(&path) {
             "Home".to_string()
+        } else if is_shell_namespace_path(&path) {
+            let label = self
+                .drives
+                .iter()
+                .find(|d| d.path == path)
+                .map(|d| d.label.clone())
+                .or_else(|| self.shell_display_names.get(&path).cloned())
+                .or_else(|| get_shell_display_name(&path))
+                .unwrap_or_else(|| "USB Device".to_string());
+            self.shell_display_names.insert(path.clone(), label.clone());
+            label
         } else {
             path.display().to_string()
         };
@@ -748,7 +761,9 @@ impl FastExplorerApp {
         }
         self.collapsed_groups.clear();
 
-        let _ = self.watch_tx.send(path.clone());
+        if !is_shell_namespace_path(&path) {
+            let _ = self.watch_tx.send(path.clone());
+        }
         let _ = self.dir_tx.send(LoadDirReq {
             seq: self.dir_seq,
             path,
@@ -1011,7 +1026,11 @@ impl FastExplorerApp {
     }
 
     pub(crate) fn navigate_up(&mut self) {
-        if let Some(parent) = self.current_path.parent() {
+        if is_shell_namespace_path(&self.current_path) {
+            if let Some(parent) = get_shell_parent(&self.current_path) {
+                self.load_dir(parent, true);
+            }
+        } else if let Some(parent) = self.current_path.parent() {
             self.load_dir(parent.to_path_buf(), true);
         }
     }
@@ -1545,6 +1564,7 @@ impl FastExplorerApp {
     pub(crate) fn ensure_deep_insights_requested(&mut self, ctx: &egui::Context) {
         if !self.show_preview_pane
             || is_home_path(&self.current_path)
+            || is_shell_namespace_path(&self.current_path)
             || self.is_searching()
         {
             return;
@@ -2490,6 +2510,7 @@ impl eframe::App for FastExplorerApp {
         self.drop_target_dir = None;
         let is_focused = ctx.input(|i| i.focused);
         if is_focused && !self.was_focused {
+            self.spawn_drives_refresh(ctx);
             self.silent_refresh();
             if self.split_enabled {
                 self.swap_split_pane();

@@ -471,8 +471,8 @@ impl FastExplorerApp {
                                 let extra_drives: Vec<SidebarPlace> = self
                                     .drives
                                     .iter()
-                                    .filter(|d| d.total_bytes > 0)
-                                    .take(3)
+                                    .filter(|d| d.total_bytes > 0 || d.is_portable)
+                                    .take(4)
                                     .cloned()
                                     .collect();
                                 ui.painter()
@@ -609,13 +609,24 @@ impl FastExplorerApp {
                                     if shown >= 4 {
                                         break;
                                     }
-                                    let lbl = format!("💾  {}", truncate_chars(&drv.label, 12));
-                                    let free_hint = format_drive_gb(drv.free_bytes);
+                                    let (lbl, hint_str, accent) = if drv.is_portable {
+                                        (
+                                            format!("📱  {}", truncate_chars(&drv.label, 12)),
+                                            "USB".to_string(),
+                                            Color32::from_rgb(52, 194, 134),
+                                        )
+                                    } else {
+                                        (
+                                            format!("💾  {}", truncate_chars(&drv.label, 12)),
+                                            format_drive_gb(drv.free_bytes),
+                                            Color32::from_rgb(56, 152, 245),
+                                        )
+                                    };
                                     if qa_row(
                                         &mut q_ui,
                                         &lbl,
-                                        Some(&free_hint),
-                                        Color32::from_rgb(56, 152, 245),
+                                        Some(&hint_str),
+                                        accent,
                                         th.text_secondary,
                                     )
                                     .clicked()

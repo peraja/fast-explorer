@@ -10,7 +10,8 @@ use crate::fs_worker::{format_size, IconReq};
 use crate::persistence::save_custom_pins;
 use crate::shell_win::{
     apply_window_backdrop, check_for_github_update, disable_win_e_handler, eject_drive,
-    enable_win_e_handler, minimize_active_window, toggle_maximize_active_window,
+    enable_win_e_handler, is_shell_namespace_path, minimize_active_window,
+    open_in_windows_explorer, toggle_maximize_active_window,
 };
 use crate::types::{is_home_path, GroupBy, ThemeColors, UpdateEvent, ViewMode, APP_VERSION, HOME_PATH};
 use crate::ui_widgets::{
@@ -46,6 +47,17 @@ impl FastExplorerApp {
                         };
                         let title = if is_home_path(tab_path) {
                             "Home".to_string()
+                        } else if is_shell_namespace_path(tab_path) {
+                            self.shell_display_names
+                                .get(tab_path)
+                                .cloned()
+                                .or_else(|| {
+                                    self.drives
+                                        .iter()
+                                        .find(|d| &d.path == tab_path)
+                                        .map(|d| d.label.clone())
+                                })
+                                .unwrap_or_else(|| "USB Device".to_string())
                         } else {
                             tab_path
                                 .file_name()
@@ -675,14 +687,20 @@ impl FastExplorerApp {
                     let mut eject_target: Option<PathBuf> = None;
                     for drive in &drives {
                         let selected = self.current_path == drive.path;
-                        let expanded = self.expanded_tree_dirs.contains(&drive.path);
-                        let tex_id = self.get_sidebar_icon(&drive.path).map(|t| t.id());
+                        let expanded =
+                            !drive.is_portable && self.expanded_tree_dirs.contains(&drive.path);
+                        let tex_id = if drive.is_portable {
+                            None
+                        } else {
+                            self.get_sidebar_icon(&drive.path).map(|t| t.id())
+                        };
                         let (clicked, toggle_clicked, hovered, resp) = sidebar_drive_row(
                             ui,
                             &drive.label,
                             tex_id,
                             drive.free_bytes,
                             drive.total_bytes,
+                            drive.is_portable,
                             selected,
                             expanded,
                             any_drag_active,
@@ -693,7 +711,12 @@ impl FastExplorerApp {
                                 nav_target = Some(drive.path.clone());
                                 ui.close_menu();
                             }
-                            if ui.button("Eject").clicked() {
+                            if drive.is_portable {
+                                if ui.button("Open in Windows Explorer").clicked() {
+                                    open_in_windows_explorer(&drive.path);
+                                    ui.close_menu();
+                                }
+                            } else if ui.button("Eject").clicked() {
                                 eject_target = Some(drive.path.clone());
                                 ui.close_menu();
                             }
@@ -701,7 +724,7 @@ impl FastExplorerApp {
                         if hovered && !self.dragging_paths.contains(&drive.path) {
                             self.drop_target_dir = Some(drive.path.clone());
                         }
-                        if toggle_clicked {
+                        if toggle_clicked && !drive.is_portable {
                             toggle_tree = Some(drive.path.clone());
                         } else if clicked {
                             nav_target = Some(drive.path.clone());
